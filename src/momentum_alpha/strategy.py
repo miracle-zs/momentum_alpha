@@ -24,11 +24,12 @@ DEFAULT_TAKER_FEE_RATE = Decimal("0.0005")
 
 
 def _leader_symbol(market: dict[str, MarketSnapshot]) -> str | None:
-    candidates = [snapshot for snapshot in market.values() if snapshot.tradable and snapshot.daily_open_price > 0]
-    if not candidates:
-        return None
-    ordered = sorted(candidates, key=lambda item: (-item.daily_change_pct, item.symbol))
-    return ordered[0].symbol
+    best = min(
+        (snapshot for snapshot in market.values() if snapshot.tradable and snapshot.daily_open_price > 0),
+        key=lambda item: (-item.daily_change_pct, item.symbol),
+        default=None,
+    )
+    return None if best is None else best.symbol
 
 
 def _in_entry_window(now: datetime, *, start_hour_utc: int = 1, end_hour_utc: int = 23) -> bool:

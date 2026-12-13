@@ -1,16 +1,23 @@
 from __future__ import annotations
 
+import gzip
 import hashlib
-import logging
 import hmac
+import http.client
+import io
 import json
+import logging
+import queue
 import re
+import socket
+import ssl
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request, getproxies, urlopen
 
 from momentum_alpha.structured_log import emit_structured_log
 
@@ -115,6 +122,196 @@ def rate_limit_backoff_seconds(exc: Exception, *, fallback_seconds: float = 120.
     )
 
 
+class _KeepAliveResponse:
+    def __init__(self, *, status: int, body: bytes, headers) -> None:
+        self.status = status
+        self.code = status
+        self.headers = headers
+        self._body = body
+
+    def __enter__(self) -> "_KeepAliveResponse":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        return False
+
+    def read(self) -> bytes:
+        return self._body
+
+
+class _KeepAliveHttpOpener:
+    """Thread-safe persistent HTTP/HTTPS connection pool using only stdlib.
+
+    Reuses warm TLS sockets across Binance REST calls, enables TCP_NODELAY for
+    low-latency order submission, and requests gzip compression on responses.
+    Falls back to urllib.request.urlopen if an environment proxy is configured.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_pool_size: int = 16,
+        max_idle_seconds: float = 25.0,
+    ) -> None:
+        self._max_pool_size = max(1, max_pool_size)
+        self._max_idle_seconds = max(1.0, max_idle_seconds)
+        self._ssl_context = ssl.create_default_context()
+        self._pool_lock = threading.Lock()
+        self._pools: dict[tuple[str, str, int], queue.LifoQueue[tuple[http.client.HTTPConnection, float]]] = {}
+
+    def _pool_for(self, key: tuple[str, str, int]) -> queue.LifoQueue[tuple[http.client.HTTPConnection, float]]:
+        with self._pool_lock:
+            pool = self._pools.get(key)
+            if pool is None:
+                pool = queue.LifoQueue(maxsize=self._max_pool_size)
+                self._pools[key] = pool
+            return pool
+
+    def _checkout(self, *, scheme: str, host: str, port: int, timeout: float) -> tuple[http.client.HTTPConnection, bool]:
+        pool = self._pool_for((scheme, host, port))
+        now = time.monotonic()
+        while True:
+            try:
+                conn, last_used = pool.get_nowait()
+            except queue.Empty:
+                break
+            if (now - last_used) <= self._max_idle_seconds and conn.sock is not None:
+                conn.timeout = timeout
+                conn.sock.settimeout(timeout)
+                return conn, True
+            try:
+                conn.close()
+            except OSError:
+                pass
+        return self._create_connection(scheme=scheme, host=host, port=port, timeout=timeout), False
+
+    def _create_connection(self, *, scheme: str, host: str, port: int, timeout: float) -> http.client.HTTPConnection:
+        if scheme == "https":
+            conn: http.client.HTTPConnection = http.client.HTTPSConnection(
+                host,
+                port=port,
+                timeout=timeout,
+                context=self._ssl_context,
+            )
+        else:
+            conn = http.client.HTTPConnection(host, port=port, timeout=timeout)
+        conn.connect()
+        if conn.sock is not None:
+            try:
+                conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+        return conn
+
+    def _checkin(self, *, key: tuple[str, str, int], conn: http.client.HTTPConnection) -> None:
+        if conn.sock is None:
+            return
+        pool = self._pool_for(key)
+        try:
+            pool.put_nowait((conn, time.monotonic()))
+        except queue.Full:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        with self._pool_lock:
+            pools = list(self._pools.values())
+            self._pools.clear()
+        for pool in pools:
+            while True:
+                try:
+                    conn, _ = pool.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+    def __call__(self, request: Request, timeout: float = 10.0):
+        parts = urlsplit(request.full_url)
+        scheme = parts.scheme.lower()
+        proxies = getproxies()
+        if scheme not in {"http", "https"} or scheme in proxies or "all" in proxies:
+            return urlopen(request, timeout=timeout)
+
+        host = parts.hostname
+        if not host:
+            raise URLError(f"missing host in url: {request.full_url}")
+        port = parts.port or (443 if scheme == "https" else 80)
+        target = parts.path or "/"
+        if parts.query:
+            target = f"{target}?{parts.query}"
+
+        method = request.get_method().upper()
+        headers = {key: value for key, value in request.header_items()}
+        header_keys_lower = {key.lower() for key in headers}
+        if "connection" not in header_keys_lower:
+            headers["Connection"] = "keep-alive"
+        if "accept-encoding" not in header_keys_lower:
+            headers["Accept-Encoding"] = "gzip"
+        if request.data is not None and "content-type" not in header_keys_lower:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+
+        key = (scheme, host, port)
+        # Allow a single silent reconnect if an idle keep-alive socket was
+        # closed by the server before an idempotent request completed.
+        max_socket_attempts = 2 if method in {"GET", "DELETE", "PUT"} else 1
+        for socket_attempt in range(max_socket_attempts):
+            conn, reused = self._checkout(scheme=scheme, host=host, port=port, timeout=timeout)
+            try:
+                conn.request(method, target, body=request.data, headers=headers)
+                response = conn.getresponse()
+                raw_body = response.read()
+                status = response.status
+                reason = response.reason
+                resp_headers = response.headers
+                will_close = response.will_close
+            except (http.client.RemoteDisconnected, http.client.BadStatusLine, ConnectionResetError, BrokenPipeError) as exc:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                if reused and socket_attempt + 1 < max_socket_attempts:
+                    continue
+                raise URLError(exc) from exc
+            except TimeoutError:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                raise
+            except (OSError, http.client.HTTPException) as exc:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                raise URLError(exc) from exc
+
+            if will_close:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+            else:
+                self._checkin(key=key, conn=conn)
+
+            if resp_headers.get("Content-Encoding", "").lower() == "gzip" and raw_body:
+                raw_body = gzip.decompress(raw_body)
+            if status >= 400:
+                raise HTTPError(
+                    url=request.full_url,
+                    code=status,
+                    msg=reason,
+                    hdrs=resp_headers,
+                    fp=io.BytesIO(raw_body),
+                )
+            return _KeepAliveResponse(status=status, body=raw_body, headers=resp_headers)
+        raise URLError("failed to execute HTTP request")
+
+
 class BinanceRestClient:
     def __init__(
         self,
@@ -133,13 +330,23 @@ class BinanceRestClient:
         self.api_key = api_key
         self.api_secret = api_secret
         self.base_url = base_url.rstrip("/")
-        self.opener = opener or urlopen
+        self._owned_opener: _KeepAliveHttpOpener | None = None
+        if opener is None:
+            self._owned_opener = _KeepAliveHttpOpener()
+            self.opener = self._owned_opener
+        else:
+            self.opener = opener
+        self.supports_concurrent_requests = self._owned_opener is not None
         self.retry_delays = retry_delays
         self.allow_non_idempotent_retries = allow_non_idempotent_retries
         self.read_retry_delays = read_retry_delays
         self.sleep_fn = sleep_fn or time.sleep
         self.timeout_seconds = timeout_seconds
         self.logger = logger or logging.getLogger(__name__)
+
+    def close(self) -> None:
+        if self._owned_opener is not None:
+            self._owned_opener.close()
 
     def _headers(self) -> dict[str, str]:
         return {"X-MBX-APIKEY": self.api_key}

@@ -56,7 +56,7 @@ class RuntimeSyncStateStore:
         if not self.path.exists():
             return {}
         bootstrap_runtime_db(path=self.path)
-        with _connect(self.path) as connection:
+        with _connect(self.path, readonly=True) as connection:
             rows = connection.execute(
                 """
                 SELECT symbol, open_price
@@ -67,6 +67,39 @@ class RuntimeSyncStateStore:
                 (trading_day.isoformat(),),
             ).fetchall()
         return {str(symbol): Decimal(str(open_price)) for symbol, open_price in rows}
+
+    def save_daily_opens_batch(
+        self,
+        *,
+        entries: list[tuple[date, str, Decimal, str, datetime]],
+    ) -> None:
+        rows = [
+            (
+                trading_day.isoformat(),
+                symbol.upper(),
+                str(open_price),
+                source,
+                _iso(observed_at),
+            )
+            for trading_day, symbol, open_price, source, observed_at in entries
+            if open_price > Decimal("0")
+        ]
+        if not rows:
+            return
+        bootstrap_runtime_db(path=self.path)
+        with _connect(self.path) as connection:
+            connection.executemany(
+                """
+                INSERT INTO daily_open_prices(
+                    trading_day, symbol, open_price, source, observed_at
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(trading_day, symbol) DO UPDATE SET
+                    open_price = excluded.open_price,
+                    source = excluded.source,
+                    observed_at = excluded.observed_at
+                """,
+                rows,
+            )
 
     def save_daily_open(
         self,
@@ -104,7 +137,7 @@ class RuntimeSyncStateStore:
         if not self.path.exists():
             return None
         bootstrap_runtime_db(path=self.path)
-        with _connect(self.path) as connection:
+        with _connect(self.path, readonly=True) as connection:
             row = connection.execute(
                 """
                 SELECT cursor_at
@@ -219,7 +252,7 @@ class RuntimeSyncStateStore:
         if limit is not None:
             sql += " LIMIT ?"
             params = (max(0, int(limit)),)
-        with _connect(self.path) as connection:
+        with _connect(self.path, readonly=True) as connection:
             rows = connection.execute(sql, params).fetchall()
         result: list[DirtySymbol] = []
         for symbol, first_dirty_at, last_dirty_at, reasons_json, dirty_version in rows:
@@ -307,7 +340,7 @@ class RuntimeSyncStateStore:
         if not self.path.exists():
             return []
         bootstrap_runtime_db(path=self.path)
-        with _connect(self.path) as connection:
+        with _connect(self.path, readonly=True) as connection:
             rows = connection.execute(
                 """
                 SELECT request_key, requested_at, reason

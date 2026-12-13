@@ -23,7 +23,7 @@ def _resolve_stop_trigger_price_for_exit(
         if trigger_price is not None:
             return trigger_price
     for algo_row in reversed(algo_by_symbol.get(symbol, [])):
-        algo_time = datetime.fromisoformat(algo_row["timestamp"])
+        algo_time = algo_row.get("time") or datetime.fromisoformat(algo_row["timestamp"])
         if (
             (opened_at is None or algo_time >= opened_at)
             and algo_time <= exit_fills[-1]["time"]

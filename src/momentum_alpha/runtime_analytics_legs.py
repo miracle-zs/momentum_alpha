@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 
 from momentum_alpha.leg_semantics import infer_leg_type_from_client_order_id
@@ -25,11 +26,11 @@ def _trade_leg_type_from_client_order_id(client_order_id: str | None, leg_index:
     return inferred or ("base" if leg_index == 1 else "add_on")
 
 
-def _position_net_risk(*, legs: list[dict], stop_price: Decimal, direction: str) -> Decimal | None:
+def _position_net_risk(*, legs: Sequence[Mapping], stop_price: Decimal, direction: str) -> Decimal | None:
     net_pnl_at_stop = Decimal("0")
     known = False
     for leg in legs:
-        if not isinstance(leg, dict):
+        if not isinstance(leg, Mapping):
             continue
         qty = _text_to_decimal(leg.get("quantity"))
         entry = _text_to_optional_decimal(leg.get("entry_price"))

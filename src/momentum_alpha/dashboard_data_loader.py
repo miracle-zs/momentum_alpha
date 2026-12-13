@@ -9,7 +9,6 @@ import sqlite3
 from momentum_alpha.dashboard_common import build_strategy_config, normalize_account_range
 from momentum_alpha.health import build_runtime_health_report
 from momentum_alpha.runtime_live_state import (
-    hydrate_dashboard_live_snapshot,
     read_dashboard_live_series,
     read_dashboard_live_state,
 )
@@ -115,6 +114,30 @@ def _with_dashboard_runtime_connection(function):
 
 
 @_with_dashboard_runtime_connection
+def load_dashboard_review_report(*, runtime_db_file: Path, report_date: str | None) -> dict:
+    """Read the requested report with the same date fallback as the review page."""
+    if not runtime_db_file.exists() or not _runtime_db_is_readable(runtime_db_file):
+        return {"daily_review_report": None, "warnings": []}
+    warnings: list[str] = []
+    report = None
+    if report_date is not None:
+        report = fetch_daily_review_report_by_date(path=runtime_db_file, report_date=report_date)
+        if report is None:
+            warnings.append(f"daily review report missing for report_date={report_date}")
+    if report is None:
+        report = fetch_latest_daily_review_report(path=runtime_db_file)
+    if report is not None:
+        report.update(
+            payload=report["payload"] or {},
+            requested_report_date=report_date,
+            selected_report_date=report["report_date"],
+            available_report_dates=fetch_daily_review_report_dates(path=runtime_db_file),
+            history_summary=fetch_daily_review_reports_summary(path=runtime_db_file),
+        )
+    return {"daily_review_report": report, "warnings": warnings}
+
+
+@_with_dashboard_runtime_connection
 def load_dashboard_snapshot(
     *,
     now: datetime,
@@ -130,9 +153,11 @@ def load_dashboard_snapshot(
     account_range_key: str = "1D",
     report_date: str | None = None,
     room: str | None = None,
+    review_view: str | None = None,
 ) -> dict:
     account_range_key = normalize_account_range(account_range_key)
-    should_load_review = room is None or room == "review"
+    load_charts = room in (None, "live")
+    load_trades = load_charts or (room == "review" and review_view != "daily")
     health_report = build_runtime_health_report(
         now=now,
         runtime_db_file=runtime_db_file,
@@ -143,7 +168,7 @@ def load_dashboard_snapshot(
     if runtime_db_file.exists() and not database_readable:
         warnings.append(f"runtime database unavailable for dashboard reads path={runtime_db_file}")
 
-    if database_readable:
+    if database_readable and room != "review":
         try:
             runtime_state = RuntimeStateStore(path=runtime_db_file).load()
         except Exception as exc:
@@ -171,12 +196,12 @@ def load_dashboard_snapshot(
     recent_position_risk_snapshots: list[dict] = []
     recent_account_snapshots: list[dict] = []
     daily_review_report: dict | None = None
-    daily_review_report_dates: list[str] = []
-    daily_review_history_summary: dict | None = None
-
+    events_for_metrics: list[dict] = []
     if database_readable:
-        events_for_metrics = _normalize_events(fetch_recent_audit_events(path=runtime_db_file, limit=max(recent_limit, 300)))
-        recent_signal_decisions = fetch_recent_signal_decisions(path=runtime_db_file, limit=8)
+        event_limit = 1 if room == "review" else (max(recent_limit, 300) if load_charts else recent_limit)
+        events_for_metrics = _normalize_events(fetch_recent_audit_events(path=runtime_db_file, limit=event_limit))
+        recent_signal_decisions = fetch_recent_signal_decisions(path=runtime_db_file, limit=1 if room == "review" else 8)
+    if database_readable and load_charts:
         recent_broker_orders = fetch_recent_broker_orders(path=runtime_db_file, limit=8)
         recent_trade_fills = fetch_recent_trade_fills(path=runtime_db_file, limit=20)
         recent_algo_orders = fetch_recent_algo_orders(path=runtime_db_file, limit=20)
@@ -185,13 +210,6 @@ def load_dashboard_snapshot(
             path=runtime_db_file,
             since=_account_flow_since(now=now, range_key=account_range_key),
         )
-        round_trips_range = "ALL" if should_load_review else (account_range_key if account_range_key in {"1H", "1D", "1W"} else "1D")
-        recent_trade_round_trips = fetch_trade_round_trips_for_range(
-            path=runtime_db_file,
-            now=now,
-            range_key=round_trips_range,
-        )
-        recent_stop_exit_summaries = fetch_recent_stop_exit_summaries(path=runtime_db_file, limit=20)
         recent_position_snapshots = fetch_recent_position_snapshots(path=runtime_db_file, limit=8)
         recent_position_risk_snapshots = fetch_position_snapshots_for_range(
             path=runtime_db_file,
@@ -200,22 +218,25 @@ def load_dashboard_snapshot(
             require_positions=True,
         )
         recent_account_snapshots = fetch_account_snapshots_for_range(path=runtime_db_file, now=now, range_key=account_range_key)
-        if should_load_review:
-            daily_review_report_dates = fetch_daily_review_report_dates(path=runtime_db_file)
-            daily_review_history_summary = fetch_daily_review_reports_summary(path=runtime_db_file)
-            if report_date is not None:
-                daily_review_report = fetch_daily_review_report_by_date(path=runtime_db_file, report_date=report_date)
-                if daily_review_report is None:
-                    warnings.append(f"daily review report missing for report_date={report_date}")
-                    daily_review_report = fetch_latest_daily_review_report(path=runtime_db_file)
-            else:
-                daily_review_report = fetch_latest_daily_review_report(path=runtime_db_file)
-    else:
-        events_for_metrics = []
+    if database_readable and load_trades:
+        round_trips_range = "ALL"
+        if room == "live":
+            round_trips_range = account_range_key if account_range_key in {"1H", "1D", "1W"} else "1D"
+        recent_trade_round_trips = fetch_trade_round_trips_for_range(
+            path=runtime_db_file, now=now, range_key=round_trips_range,
+        )
+        recent_stop_exit_summaries = fetch_recent_stop_exit_summaries(path=runtime_db_file, limit=20)
+    if database_readable and (room is None or (room == "review" and review_view != "overview")):
+        review = load_dashboard_review_report(runtime_db_file=runtime_db_file, report_date=report_date)
+        daily_review_report = review["daily_review_report"]
+        warnings.extend(review["warnings"])
     recent_events = events_for_metrics[:recent_limit]
     event_counts = dict(sorted(Counter(event.get("event_type") for event in events_for_metrics if event.get("event_type")).items()))
     source_counts = _build_source_counts(events_for_metrics)
-    if database_readable:
+    if not load_charts:
+        leader_history = []
+        pulse_points = []
+    elif database_readable:
         leader_history = fetch_leader_history(path=runtime_db_file, limit=8)
         if not leader_history:
             leader_history = _build_leader_history(events_for_metrics)
@@ -236,25 +257,7 @@ def load_dashboard_snapshot(
         latest_signal_decision=latest_signal_decision,
     )
 
-    if daily_review_report is not None:
-        stored_payload = daily_review_report.get("payload") or {}
-        daily_review_report = {
-            **daily_review_report,
-            "payload": stored_payload,
-            "requested_report_date": report_date,
-            "selected_report_date": daily_review_report.get("report_date"),
-            "available_report_dates": daily_review_report_dates,
-            "history_summary": daily_review_history_summary or {
-                "report_count": 0,
-                "trade_count": 0,
-                "actual_total_pnl": "0",
-                "counterfactual_total_pnl": "0",
-                "filter_impact": "0",
-                "replayed_add_on_count": 0,
-            },
-        }
-
-    snapshot = {
+    return {
         "runtime_db_file": str(runtime_db_file),
         "health": {
             "overall_status": health_report.overall_status,
@@ -302,10 +305,6 @@ def load_dashboard_snapshot(
             submit_orders=submit_orders,
         ),
     }
-    reused_connection = _get_reused_runtime_connection(runtime_db_file)
-    if database_readable and reused_connection is not None:
-        hydrate_dashboard_live_snapshot(connection=reused_connection, snapshot=snapshot)
-    return snapshot
 
 
 @_with_dashboard_runtime_connection
@@ -455,7 +454,7 @@ def load_dashboard_live_snapshot(
         latest_signal_decision=latest_signal_decision,
     )
 
-    snapshot = {
+    return {
         "runtime_db_file": str(runtime_db_file),
         "health": {
             "overall_status": health_report.overall_status,
@@ -503,7 +502,3 @@ def load_dashboard_live_snapshot(
             submit_orders=submit_orders,
         ),
     }
-    reused_connection = _get_reused_runtime_connection(runtime_db_file)
-    if database_readable and reused_connection is not None:
-        hydrate_dashboard_live_snapshot(connection=reused_connection, snapshot=snapshot)
-    return snapshot

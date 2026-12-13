@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -381,17 +382,31 @@ class LiveAccountStateCache:
             return
         fetch_open_orders = getattr(self.client, "fetch_open_orders", None)
         fetch_open_algo_orders = getattr(self.client, "fetch_open_algo_orders", None)
+        planned: list[tuple[str, bool, bool]] = []
         for symbol in sorted(set(symbols)):
-            regular_orders = None
-            algo_orders = None
-            if callable(fetch_open_orders) and budget.can_spend(1):
+            do_regular = callable(fetch_open_orders) and budget.can_spend(1)
+            if do_regular:
                 budget.spend(1, operation=f"open-orders:{symbol}")
-                regular_orders = list(fetch_open_orders(symbol=symbol))
-            if callable(fetch_open_algo_orders) and budget.can_spend(1):
+            do_algo = callable(fetch_open_algo_orders) and budget.can_spend(1)
+            if do_algo:
                 budget.spend(1, operation=f"open-algo-orders:{symbol}")
-                algo_orders = list(fetch_open_algo_orders(symbol=symbol))
-            if regular_orders is None and algo_orders is None:
+            if not do_regular and not do_algo:
                 break
+            planned.append((symbol, do_regular, do_algo))
+
+        def _fetch_one(task: tuple[str, bool, bool]) -> tuple[str, list[dict] | None, list[dict] | None]:
+            symbol, do_regular, do_algo = task
+            regular_orders = list(fetch_open_orders(symbol=symbol)) if do_regular else None
+            algo_orders = list(fetch_open_algo_orders(symbol=symbol)) if do_algo else None
+            return symbol, regular_orders, algo_orders
+
+        if len(planned) > 1 and getattr(self.client, "supports_concurrent_requests", False):
+            with ThreadPoolExecutor(max_workers=min(8, len(planned))) as executor:
+                results = list(executor.map(_fetch_one, planned))
+        else:
+            results = [_fetch_one(task) for task in planned]
+
+        for symbol, regular_orders, algo_orders in results:
             self._replace_symbol_orders(
                 symbol=symbol,
                 regular_orders=regular_orders,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import threading
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -115,10 +116,11 @@ class LiveMarketDataCache:
 
         try:
             tickers = client.fetch_ticker_prices()
+            symbol_set = set(symbols)
             prices: dict[str, Decimal] = {}
             for ticker in tickers:
                 symbol = ticker.get("symbol")
-                if symbol not in symbols:
+                if symbol not in symbol_set:
                     continue
                 try:
                     prices[symbol] = Decimal(ticker["price"])
@@ -126,7 +128,7 @@ class LiveMarketDataCache:
                     continue
             fetch_ticker_price = getattr(client, "fetch_ticker_price", None)
             if callable(fetch_ticker_price):
-                symbols_to_fallback = set(fallback_symbols or ()) & (set(symbols) - set(prices))
+                symbols_to_fallback = set(fallback_symbols or ()) & (symbol_set - set(prices))
                 for symbol in sorted(symbols_to_fallback):
                     try:
                         ticker = fetch_ticker_price(symbol=symbol)
@@ -219,6 +221,7 @@ class LiveMarketDataCache:
         ]
         utc_now = now.astimezone(timezone.utc)
         seconds_since_midnight = utc_now.hour * 3600 + utc_now.minute * 60 + utc_now.second
+        symbols_to_fetch: list[str] = []
         for symbol in ordered_symbols:
             if symbol in self.daily_open_prices:
                 continue
@@ -232,36 +235,60 @@ class LiveMarketDataCache:
             if self.daily_open_rest_calls + 2 > self.daily_open_rest_limit_per_minute:
                 break
             self.daily_open_rest_calls += 2
-            day_open_klines = _fetch_daily_open_klines(client=client, symbol=symbol, now=now)
-            if not day_open_klines:
-                continue
-            open_price = Decimal(day_open_klines[0][1])
-            update = DailyOpenUpdate(
-                symbol=symbol,
-                trading_day=utc_day,
-                open_price=open_price,
-                observed_at=now,
-            )
-            with self._daily_open_lock:
-                self.daily_open_prices[symbol] = open_price
-            if self.runtime_sync_store is not None:
-                self.runtime_sync_store.save_daily_open(
-                    trading_day=utc_day,
-                    symbol=symbol,
-                    open_price=open_price,
-                    source="rest-kline-fallback",
-                    observed_at=update.observed_at,
+            symbols_to_fetch.append(symbol)
+
+        if not symbols_to_fetch:
+            return
+
+        if len(symbols_to_fetch) > 1 and getattr(client, "supports_concurrent_requests", False):
+            max_workers = min(8, len(symbols_to_fetch))
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                fetched_klines = list(
+                    executor.map(
+                        lambda sym: (sym, _fetch_daily_open_klines(client=client, symbol=sym, now=now)),
+                        symbols_to_fetch,
+                    )
                 )
+        else:
+            fetched_klines = [
+                (symbol, _fetch_daily_open_klines(client=client, symbol=symbol, now=now))
+                for symbol in symbols_to_fetch
+            ]
+
+        batch_entries: list[tuple[date, str, Decimal, str, datetime]] = []
+        with self._daily_open_lock:
+            for symbol, day_open_klines in fetched_klines:
+                if not day_open_klines:
+                    continue
+                open_price = Decimal(day_open_klines[0][1])
+                self.daily_open_prices[symbol] = open_price
+                batch_entries.append((utc_day, symbol, open_price, "rest-kline-fallback", now))
+        if self.runtime_sync_store is not None and batch_entries:
+            self.runtime_sync_store.save_daily_opens_batch(entries=batch_entries)
 
     def ensure_previous_hour_lows(self, *, symbols: set[str], client, now: datetime) -> None:
         window = _previous_closed_hour_window_ms(now=now)
         if self.previous_hour_window != window:
             self.previous_hour_window = window
             self.previous_hour_lows = {}
-        for symbol in symbols:
-            if symbol in self.previous_hour_lows:
-                continue
-            hour_klines = _fetch_previous_hour_klines(client=client, symbol=symbol, now=now)
+        missing = [symbol for symbol in symbols if symbol not in self.previous_hour_lows]
+        if not missing:
+            return
+        if len(missing) > 1 and getattr(client, "supports_concurrent_requests", False):
+            max_workers = min(8, len(missing))
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                fetched = list(
+                    executor.map(
+                        lambda sym: (sym, _fetch_previous_hour_klines(client=client, symbol=sym, now=now)),
+                        missing,
+                    )
+                )
+        else:
+            fetched = [
+                (symbol, _fetch_previous_hour_klines(client=client, symbol=symbol, now=now))
+                for symbol in missing
+            ]
+        for symbol, hour_klines in fetched:
             if hour_klines:
                 self.previous_hour_lows[symbol] = (True, Decimal(hour_klines[0][3]))
 
@@ -270,10 +297,24 @@ class LiveMarketDataCache:
         if self.current_hour_window != window:
             self.current_hour_window = window
             self.current_hour_lows = {}
-        for symbol in symbols:
-            if symbol in self.current_hour_lows:
-                continue
-            current_hour_klines = _fetch_current_hour_klines(client=client, symbol=symbol, now=now)
+        missing = [symbol for symbol in symbols if symbol not in self.current_hour_lows]
+        if not missing:
+            return
+        if len(missing) > 1 and getattr(client, "supports_concurrent_requests", False):
+            max_workers = min(8, len(missing))
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                fetched = list(
+                    executor.map(
+                        lambda sym: (sym, _fetch_current_hour_klines(client=client, symbol=sym, now=now)),
+                        missing,
+                    )
+                )
+        else:
+            fetched = [
+                (symbol, _fetch_current_hour_klines(client=client, symbol=symbol, now=now))
+                for symbol in missing
+            ]
+        for symbol, current_hour_klines in fetched:
             if current_hour_klines:
                 self.current_hour_lows[symbol] = Decimal(current_hour_klines[0][3])
 

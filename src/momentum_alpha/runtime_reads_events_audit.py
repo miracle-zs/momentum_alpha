@@ -22,7 +22,7 @@ def fetch_notification_status(*, path: Path, status_key: str) -> dict | None:
 def fetch_recent_audit_events(*, path: Path, limit: int = 20) -> list[dict]:
     if not path.exists():
         return []
-    with _connect(path) as connection:
+    with _connect(path, readonly=True) as connection:
         rows = connection.execute(
             """
             SELECT timestamp, event_type, payload_json, source, decision_id, intent_id
@@ -48,7 +48,7 @@ def fetch_recent_audit_events(*, path: Path, limit: int = 20) -> list[dict]:
 def fetch_audit_event_counts(*, path: Path, limit: int = 1000) -> dict[str, int]:
     if not path.exists():
         return {}
-    with _connect(path) as connection:
+    with _connect(path, readonly=True) as connection:
         rows = connection.execute(
             """
             SELECT event_type, COUNT(*)

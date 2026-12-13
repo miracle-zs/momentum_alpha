@@ -44,8 +44,10 @@ def build_trader_summary_metrics(
     *,
     position_details: list[dict],
     range_key: str = "1D",
+    timeseries: dict | None = None,
 ) -> dict:
-    account_timeline = build_dashboard_timeseries_payload(snapshot).get("account", [])
+    resolved_timeseries = timeseries if timeseries is not None else build_dashboard_timeseries_payload(snapshot)
+    account_timeline = resolved_timeseries.get("account", [])
     account_rows = sorted(snapshot.get("recent_account_snapshots", []), key=lambda item: item.get("timestamp") or "")
     runtime_latest_account = (snapshot.get("runtime") or {}).get("latest_account_snapshot") or None
     scoped_accounts = _filter_rows_for_range(account_rows, timestamp_key="timestamp", range_key=range_key)

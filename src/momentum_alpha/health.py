@@ -129,28 +129,17 @@ def _check_audit_event_freshness(
 ) -> HealthCheckItem:
     if not path.exists():
         return HealthCheckItem(name=name, status="FAIL", message=f"missing path={path}")
-    placeholders = ", ".join("?" for _ in event_types)
     try:
-        with _health_connection(path) as connection:
-            row = connection.execute(
-                f"""
-                SELECT timestamp
-                FROM audit_events
-                WHERE event_type IN ({placeholders})
-                ORDER BY timestamp DESC, id DESC
-                LIMIT 1
-                """,
-                event_types,
-            ).fetchone()
+        latest = _latest_audit_event(path=path, event_types=event_types)
     except sqlite3.Error as exc:
         return HealthCheckItem(name=name, status="FAIL", message=f"invalid path={path} error={exc}")
-    if row is None or not row[0]:
+    except ValueError as exc:
+        status = stale_status if stale_status in {"FAIL", "WARN"} else "FAIL"
+        return HealthCheckItem(name=name, status=status, message=str(exc))
+    if latest is None:
         status = no_events_status if no_events_status in {"FAIL", "WARN"} else "WARN"
         return HealthCheckItem(name=name, status=status, message=f"no events event_types={','.join(event_types)}")
-    latest_timestamp = _parse_utc_timestamp(row[0])
-    if latest_timestamp is None:
-        status = stale_status if stale_status in {"FAIL", "WARN"} else "FAIL"
-        return HealthCheckItem(name=name, status=status, message=f"invalid audit timestamp={row[0]}")
+    latest_timestamp = latest[0]
     age_seconds = int(now.astimezone(timezone.utc).timestamp() - latest_timestamp.timestamp())
     if age_seconds > max_age_seconds:
         status = stale_status if stale_status in {"FAIL", "WARN"} else "FAIL"
@@ -169,7 +158,9 @@ def _latest_audit_event(
     event_types: tuple[str, ...],
     not_before: datetime | None = None,
 ) -> tuple[datetime, str, str] | None:
-    placeholders = ", ".join("?" for _ in event_types)
+    # Seek once per type in (event_type, timestamp) before comparing the winners.
+    # A single IN query sorts the entire history of the requested event types.
+    placeholders = ", ".join("(?)" for _ in event_types)
     params: list[str] = list(event_types)
     timestamp_filter = ""
     if not_before is not None:
@@ -179,10 +170,14 @@ def _latest_audit_event(
     with _health_connection(path) as connection:
         row = connection.execute(
             f"""
+            WITH types(kind) AS (VALUES {placeholders})
             SELECT timestamp, event_type
-            FROM audit_events
-            WHERE event_type IN ({placeholders})
-              {timestamp_filter}
+            FROM types JOIN audit_events ON id = (
+                SELECT id FROM audit_events
+                WHERE event_type = kind {timestamp_filter}
+                ORDER BY timestamp DESC, id DESC
+                LIMIT 1
+            )
             ORDER BY timestamp DESC, id DESC
             LIMIT 1
             """,

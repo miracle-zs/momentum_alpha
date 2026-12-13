@@ -31,6 +31,7 @@ from .dashboard_render_utils import (
     _build_dashboard_room_href,
     _format_duration_seconds,
     _format_metric,
+    _format_pct_value,
     format_timestamp_for_display,
     normalize_dashboard_room,
     normalize_review_view,
@@ -255,100 +256,12 @@ def render_dashboard_body(
     active_room = normalize_dashboard_room(active_room if active_room is not None else active_tab)
     review_view = normalize_review_view(review_view)
     account_range_key = normalize_account_range(account_range_key)
-    timeseries = build_dashboard_timeseries_payload(snapshot)
     runtime = snapshot["runtime"]
     latest_signal = runtime.get("latest_signal_decision") or {}
-    latest_position_snapshot = runtime.get("latest_position_snapshot") or {}
-    latest_account_snapshot = runtime.get("latest_account_snapshot") or {}
-    latest_signal_payload = latest_signal.get("payload") or {}
-    blocked_reason = latest_signal_payload.get("blocked_reason")
-    decision_status = latest_signal.get("decision_type") or "none"
-    latest_signal_symbol = latest_signal.get("symbol") or "none"
-    latest_signal_time = format_timestamp_for_display(latest_signal.get("timestamp"))
     config = strategy_config or snapshot.get("strategy_config") or {}
     execution_mode_label, execution_mode_state = _build_execution_mode(config)
-    account_range_stats = _compute_account_range_stats(timeseries["account"])
-    leader_history = list(reversed(snapshot.get("leader_history", [])))
-    timeline_chart = _render_timeline_svg(events=leader_history)
     health_status = snapshot["health"]["overall_status"]
-    equity_value = latest_account_snapshot.get("equity")
-    position_details = build_position_details(latest_position_snapshot, equity_value=equity_value)
-    position_count = len(position_details)
-    protected_position_count = sum(
-        1
-        for position in position_details
-        if position.get("stop_price") not in (None, "", "n/a")
-    )
-    if position_count == 0:
-        stop_coverage_tone = "neutral"
-    elif protected_position_count == position_count:
-        stop_coverage_tone = "success"
-    else:
-        stop_coverage_tone = "danger"
-    trader_metrics = build_trader_summary_metrics(
-        snapshot,
-        position_details=position_details,
-        range_key=account_range_key,
-    )
-    review_metrics = build_trader_summary_metrics(
-        snapshot,
-        position_details=position_details,
-        range_key="ALL",
-    )
-    account_risk_html = _build_live_account_risk_panel(
-        trader_metrics=trader_metrics,
-        account_range_stats=account_range_stats,
-    )
-    live_context = (
-        {"label": "Current Leader", "value": str(latest_signal_symbol), "tone": "accent"},
-        {"label": "Decision", "value": str(decision_status), "tone": "neutral"},
-        {
-            "label": "Stops Covered",
-            "value": f"{protected_position_count} / {position_count}",
-            "tone": stop_coverage_tone,
-        },
-        {"label": "Last Evaluation", "value": latest_signal_time, "tone": "neutral"},
-        {
-            "label": "System State",
-            "value": str(health_status),
-            "tone": "success" if health_status == "OK" else "danger",
-        },
-    )
-    core_lines_html = _build_live_core_lines_panel(
-        timeseries["core_live_timeline"],
-        account_range_key=account_range_key,
-        live_context=live_context,
-    )
-    trade_fills = snapshot.get("recent_trade_fills") or []
-    recent_signal_decisions = snapshot.get("recent_signal_decisions") or []
     recent_events = snapshot.get("recent_events") or []
-    recent_broker_orders = snapshot.get("recent_broker_orders") or []
-    recent_algo_orders = snapshot.get("recent_algo_orders") or []
-    recent_stop_exit_summaries = snapshot.get("recent_stop_exit_summaries") or []
-    recent_trade_round_trips = snapshot.get("recent_trade_round_trips") or []
-    closed_trades_html = render_closed_trades_table(recent_trade_round_trips)
-    leg_count_aggregate_html = render_trade_leg_count_aggregate_table(build_trade_leg_count_aggregates(recent_trade_round_trips))
-    leg_index_aggregate_html = render_trade_leg_index_aggregate_table(build_trade_leg_index_aggregates(recent_trade_round_trips))
-    stop_slippage_html = render_stop_slippage_table(recent_stop_exit_summaries)
-    execution_flow_html = _build_execution_flow_panel(
-        recent_broker_orders=recent_broker_orders,
-        recent_algo_orders=recent_algo_orders,
-        recent_trade_fills=trade_fills,
-        recent_stop_exit_summaries=recent_stop_exit_summaries,
-    )
-    config_html = (
-        f"<div class='config-panel'>"
-        f"<div class='config-row'><span class='config-label'>Stop Budget</span><span>{escape(str(config.get('stop_budget_usdt') or 'n/a'))}</span></div>"
-        f"<div class='config-row'><span class='config-label'>Entry Window</span><span>{escape(str(config.get('entry_window') or 'n/a'))}</span></div>"
-        f"<div class='config-row'><span class='config-label'>Testnet</span><span class='{'config-value-true' if config.get('testnet') else 'config-value-false'}'>{'Yes' if config.get('testnet') else 'No'}</span></div>"
-        f"<div class='config-row'><span class='config-label'>Submit Orders</span><span class='{'config-value-true' if config.get('submit_orders') else 'config-value-false'}'>{'Yes' if config.get('submit_orders') else 'No'}</span></div>"
-        f"</div>"
-    )
-    runtime_db_path_display = snapshot.get("runtime_db_file") or "n/a"
-    recent_events_html = _build_recent_action_events_html(
-        recent_signal_decisions=recent_signal_decisions,
-        recent_events=recent_events,
-    )
     latest_update_display = max(
         [
             timestamp
@@ -361,146 +274,154 @@ def render_dashboard_body(
         ],
         default=None,
     )
-    health_items_html = "".join(
-        f"<div class='health-item status-{escape(item['status'].lower())}'>"
-        f"<span class='health-status-dot'></span>"
-        f"<span class='health-name'>{escape(item['name'])}</span>"
-        f"<span class='health-status'>{escape(item['status'])}</span>"
-        f"<span class='health-msg'>{escape(item['message'])}</span></div>"
-        for item in snapshot["health"]["items"]
-    )
-    warnings = snapshot.get("warnings", [])
-    diagnostics_html = (
-        "<div class='dashboard-section system-diagnostics-panel section-body'>"
-        "<div class='section-header'>SYSTEM DIAGNOSTICS</div>"
-        "<div class='decision-grid'>"
-        f"<div class='decision-item'><div class='decision-label'>Health Status</div><div class='decision-value'>{escape(str(health_status))}</div></div>"
-        f"<div class='decision-item'><div class='decision-label'>Data Freshness</div><div class='decision-value'>{escape(format_timestamp_for_display(latest_update_display))}</div></div>"
-        f"<div class='decision-item'><div class='decision-label'>Warning Count</div><div class='decision-value'>{escape(str(len(warnings)))}</div></div>"
-        "</div>"
-        "</div>"
-    )
-    warning_list_html = (
-        "<div class='dashboard-section system-warning-panel section-body'>"
-        "<div class='section-header'>ACTIVE WARNINGS</div>"
-        "<div class='system-warning-list'>"
-        + "".join(f"<div class='system-warning-item'>{escape(str(warning))}</div>" for warning in warnings[:5])
-        + "</div>"
-        "</div>"
-        if warnings
-        else ""
-    )
-
-    def _format_pct(value: float | None, *, signed: bool = False) -> str:
-        if value is None:
-            return "n/a"
-        if signed and float(value) == 0:
-            return "0.00%"
-        return f"{value:+,.2f}%" if signed else f"{value:,.2f}%"
-
-    performance_win_rate = review_metrics["performance"].get("win_rate")
-    blocked_reason_counts = trader_metrics["signals"].get("blocked_reason_counts", {})
-    blocked_reason_summary = ", ".join(
-        f"{reason}: {count}"
-        for reason, count in blocked_reason_counts.items()
-    ) or "No blocked signals"
-    blocked_reason_breakdown_html = (
-        "<div class='signal-breakdown'>"
-        + "".join(
-            f"<div class='signal-breakdown-item'><span class='signal-breakdown-label'>{escape(str(reason))}</span><span class='signal-breakdown-count'>{escape(str(count))}</span></div>"
-            for reason, count in blocked_reason_counts.items()
-        )
-        + "</div>"
-        if blocked_reason_counts
-        else "<div class='signal-breakdown-empty compact'>No blocked signals</div>"
-    )
-    recent_leader_sequence = [str(item.get("symbol") or "-") for item in leader_history[:5]]
-    recent_leader_sequence_html = (
-        " \u2192 ".join(recent_leader_sequence)
-        if len(recent_leader_sequence) >= 2
-        else "insufficient history"
-    )
-    blocked_reason_summary_html = (
-        f'<div class="decision-value" style="margin-bottom:8px;">{escape(blocked_reason_summary)}</div>'
-        if blocked_reason_counts
-        else ""
-    )
-    performance_summary_items = [
-        ("Win Rate", _format_pct(performance_win_rate * 100) if performance_win_rate is not None else "n/a"),
-        ("Profit Factor", _format_metric(review_metrics["performance"].get("profit_factor"))),
-        ("Expectancy", _format_metric(review_metrics["performance"].get("expectancy"), signed=True)),
-        ("Avg Hold", _format_duration_seconds(review_metrics["performance"].get("avg_hold_time_seconds"))),
-        ("Closed Trades", str(review_metrics["performance"].get("trade_count") or 0)),
-        ("Current Streak", str((review_metrics["performance"].get("current_streak") or {}).get("label") or "n/a")),
-        ("Avg Win", _format_metric(review_metrics["performance"].get("avg_win"))),
-        ("Avg Loss", _format_metric(review_metrics["performance"].get("avg_loss"), signed=True)),
-    ]
-    performance_summary_html = "".join(
-        (
-            "<div class='review-summary-ribbon-item'>"
-            f"<div class='review-summary-ribbon-label'>{escape(label)}</div>"
-            f"<div class='review-summary-ribbon-value'>{escape(value)}</div>"
-            "</div>"
-        )
-        for label, value in performance_summary_items
-    )
-    active_signal_html = (
-        "<div class='live-support-detail live-signal-detail'>"
-        "<div class='decision-grid'>"
-        "<div class='decision-item'>"
-        "<div class='decision-label'>Decision Type</div>"
-        f"<div class='decision-value'>{escape(str(decision_status))}</div>"
-        "</div>"
-        "<div class='decision-item'>"
-        "<div class='decision-label'>Target Symbol</div>"
-        f"<div class='decision-value'>{escape(str(latest_signal_symbol))}</div>"
-        "</div>"
-        "<div class='decision-item'>"
-        "<div class='decision-label'>Blocked Reason</div>"
-        f"<div class='decision-value'>{escape(str(blocked_reason or 'None'))}</div>"
-        "</div>"
-        "<div class='decision-item'>"
-        "<div class='decision-label'>Decision Time</div>"
-        f"<div class='decision-value'>{escape(latest_signal_time)}</div>"
-        "</div>"
-        "<div class='decision-item'>"
-        "<div class='decision-label'>Rotation Count</div>"
-        f"<div class='decision-value'>{escape(str(trader_metrics['signals'].get('rotation_count') or 0))}</div>"
-        "</div>"
-        "<div class='decision-item'>"
-        "<div class='decision-label'>Blocked Reasons</div>"
-        f"{blocked_reason_summary_html}"
-        f"{blocked_reason_breakdown_html}"
-        "</div>"
-        "</div>"
-        "</div>"
-    )
-    leader_rotation_html = (
-        "<div class='live-support-detail live-rotation-detail'>"
-        f"<div class='chart-container'>{timeline_chart}</div>"
-        "<div class='rotation-summary'>"
-        "<div class='rotation-summary-label'>Recent Sequence</div>"
-        f"<div class='rotation-summary-value'>{escape(recent_leader_sequence_html)}</div>"
-        "</div>"
-        "</div>"
-    )
-    rotation_count = int(trader_metrics["signals"].get("rotation_count") or 0)
-    active_signal_summary = f"{decision_status} / {latest_signal_symbol}"
-    leader_rotation_summary = f"{latest_signal_symbol} / {rotation_count} rotations"
-    positions_summary = (
-        f"{position_count} open / {protected_position_count} protected"
-        if position_count
-        else "No open positions"
-    )
-    execution_flow_summary = (
-        f"{len(trade_fills)} fills / {len(recent_broker_orders)} broker actions"
-    )
     room_nav_html = render_dashboard_room_nav(
         active_room,
         account_range_key=account_range_key,
         review_view=review_view,
     )
     if active_room == "live":
+        timeseries = build_dashboard_timeseries_payload(snapshot)
+        latest_position_snapshot = runtime.get("latest_position_snapshot") or {}
+        latest_account_snapshot = runtime.get("latest_account_snapshot") or {}
+        latest_signal_payload = latest_signal.get("payload") or {}
+        blocked_reason = latest_signal_payload.get("blocked_reason")
+        decision_status = latest_signal.get("decision_type") or "none"
+        latest_signal_symbol = latest_signal.get("symbol") or "none"
+        latest_signal_time = format_timestamp_for_display(latest_signal.get("timestamp"))
+        account_range_stats = _compute_account_range_stats(timeseries["account"])
+        leader_history = list(reversed(snapshot.get("leader_history", [])))
+        timeline_chart = _render_timeline_svg(events=leader_history)
+        equity_value = latest_account_snapshot.get("equity")
+        position_details = build_position_details(latest_position_snapshot, equity_value=equity_value)
+        position_count = len(position_details)
+        protected_position_count = sum(
+            1
+            for position in position_details
+            if position.get("stop_price") not in (None, "", "n/a")
+        )
+        if position_count == 0:
+            stop_coverage_tone = "neutral"
+        elif protected_position_count == position_count:
+            stop_coverage_tone = "success"
+        else:
+            stop_coverage_tone = "danger"
+        trader_metrics = build_trader_summary_metrics(
+            snapshot,
+            position_details=position_details,
+            range_key=account_range_key,
+            timeseries=timeseries,
+        )
+        account_risk_html = _build_live_account_risk_panel(
+            trader_metrics=trader_metrics,
+            account_range_stats=account_range_stats,
+        )
+        live_context = (
+            {"label": "Current Leader", "value": str(latest_signal_symbol), "tone": "accent"},
+            {"label": "Decision", "value": str(decision_status), "tone": "neutral"},
+            {
+                "label": "Stops Covered",
+                "value": f"{protected_position_count} / {position_count}",
+                "tone": stop_coverage_tone,
+            },
+            {"label": "Last Evaluation", "value": latest_signal_time, "tone": "neutral"},
+            {
+                "label": "System State",
+                "value": str(health_status),
+                "tone": "success" if health_status == "OK" else "danger",
+            },
+        )
+        core_lines_html = _build_live_core_lines_panel(
+            timeseries["core_live_timeline"],
+            account_range_key=account_range_key,
+            live_context=live_context,
+        )
+        trade_fills = snapshot.get("recent_trade_fills") or []
+        recent_broker_orders = snapshot.get("recent_broker_orders") or []
+        recent_algo_orders = snapshot.get("recent_algo_orders") or []
+        recent_stop_exit_summaries = snapshot.get("recent_stop_exit_summaries") or []
+        execution_flow_html = _build_execution_flow_panel(
+            recent_broker_orders=recent_broker_orders,
+            recent_algo_orders=recent_algo_orders,
+            recent_trade_fills=trade_fills,
+            recent_stop_exit_summaries=recent_stop_exit_summaries,
+        )
+        blocked_reason_counts = trader_metrics["signals"].get("blocked_reason_counts", {})
+        blocked_reason_summary = ", ".join(
+            f"{reason}: {count}"
+            for reason, count in blocked_reason_counts.items()
+        ) or "No blocked signals"
+        blocked_reason_breakdown_html = (
+            "<div class='signal-breakdown'>"
+            + "".join(
+                f"<div class='signal-breakdown-item'><span class='signal-breakdown-label'>{escape(str(reason))}</span><span class='signal-breakdown-count'>{escape(str(count))}</span></div>"
+                for reason, count in blocked_reason_counts.items()
+            )
+            + "</div>"
+            if blocked_reason_counts
+            else "<div class='signal-breakdown-empty compact'>No blocked signals</div>"
+        )
+        recent_leader_sequence = [str(item.get("symbol") or "-") for item in leader_history[:5]]
+        recent_leader_sequence_html = (
+            " \u2192 ".join(recent_leader_sequence)
+            if len(recent_leader_sequence) >= 2
+            else "insufficient history"
+        )
+        blocked_reason_summary_html = (
+            f'<div class="decision-value" style="margin-bottom:8px;">{escape(blocked_reason_summary)}</div>'
+            if blocked_reason_counts
+            else ""
+        )
+        active_signal_html = (
+            "<div class='live-support-detail live-signal-detail'>"
+            "<div class='decision-grid'>"
+            "<div class='decision-item'>"
+            "<div class='decision-label'>Decision Type</div>"
+            f"<div class='decision-value'>{escape(str(decision_status))}</div>"
+            "</div>"
+            "<div class='decision-item'>"
+            "<div class='decision-label'>Target Symbol</div>"
+            f"<div class='decision-value'>{escape(str(latest_signal_symbol))}</div>"
+            "</div>"
+            "<div class='decision-item'>"
+            "<div class='decision-label'>Blocked Reason</div>"
+            f"<div class='decision-value'>{escape(str(blocked_reason or 'None'))}</div>"
+            "</div>"
+            "<div class='decision-item'>"
+            "<div class='decision-label'>Decision Time</div>"
+            f"<div class='decision-value'>{escape(latest_signal_time)}</div>"
+            "</div>"
+            "<div class='decision-item'>"
+            "<div class='decision-label'>Rotation Count</div>"
+            f"<div class='decision-value'>{escape(str(trader_metrics['signals'].get('rotation_count') or 0))}</div>"
+            "</div>"
+            "<div class='decision-item'>"
+            "<div class='decision-label'>Blocked Reasons</div>"
+            f"{blocked_reason_summary_html}"
+            f"{blocked_reason_breakdown_html}"
+            "</div>"
+            "</div>"
+            "</div>"
+        )
+        leader_rotation_html = (
+            "<div class='live-support-detail live-rotation-detail'>"
+            f"<div class='chart-container'>{timeline_chart}</div>"
+            "<div class='rotation-summary'>"
+            "<div class='rotation-summary-label'>Recent Sequence</div>"
+            f"<div class='rotation-summary-value'>{escape(recent_leader_sequence_html)}</div>"
+            "</div>"
+            "</div>"
+        )
+        rotation_count = int(trader_metrics["signals"].get("rotation_count") or 0)
+        active_signal_summary = f"{decision_status} / {latest_signal_symbol}"
+        leader_rotation_summary = f"{latest_signal_symbol} / {rotation_count} rotations"
+        positions_summary = (
+            f"{position_count} open / {protected_position_count} protected"
+            if position_count
+            else "No open positions"
+        )
+        execution_flow_summary = (
+            f"{len(trade_fills)} fills / {len(recent_broker_orders)} broker actions"
+        )
         room_content_html = render_dashboard_live_room(
             account_risk_html=account_risk_html,
             core_lines_html=core_lines_html,
@@ -514,17 +435,93 @@ def render_dashboard_body(
             execution_flow_summary=execution_flow_summary,
         )
     elif active_room == "review":
-        daily_review_html = render_daily_review_panel(snapshot.get("daily_review_report"))
-        room_content_html = render_dashboard_review_room(
-            active_review_view=review_view if active_room == "review" else "overview",
-            daily_review_html=daily_review_html,
-            performance_summary_html=performance_summary_html,
-            round_trip_detail_html=closed_trades_html,
-            leg_count_aggregate_html=leg_count_aggregate_html,
-            leg_index_aggregate_html=leg_index_aggregate_html,
-            stop_slippage_html=stop_slippage_html,
-        )
+        if review_view == "daily":
+            room_content_html = render_dashboard_review_tabs(review_view) + render_daily_review_room(
+                daily_review_html=render_daily_review_panel(snapshot.get("daily_review_report")),
+            )
+        else:
+            review_metrics = build_trader_summary_metrics(
+                snapshot, position_details=[], range_key="ALL", timeseries={},
+            )
+            recent_stop_exit_summaries = snapshot.get("recent_stop_exit_summaries") or []
+            recent_trade_round_trips = snapshot.get("recent_trade_round_trips") or []
+            closed_trades_html = render_closed_trades_table(recent_trade_round_trips)
+            leg_count_aggregate_html = render_trade_leg_count_aggregate_table(build_trade_leg_count_aggregates(recent_trade_round_trips))
+            leg_index_aggregate_html = render_trade_leg_index_aggregate_table(build_trade_leg_index_aggregates(recent_trade_round_trips))
+            stop_slippage_html = render_stop_slippage_table(recent_stop_exit_summaries)
+            performance_win_rate = review_metrics["performance"].get("win_rate")
+            performance_summary_items = [
+                ("Win Rate", _format_pct_value(performance_win_rate * 100) if performance_win_rate is not None else "n/a"),
+                ("Profit Factor", _format_metric(review_metrics["performance"].get("profit_factor"))),
+                ("Expectancy", _format_metric(review_metrics["performance"].get("expectancy"), signed=True)),
+                ("Avg Hold", _format_duration_seconds(review_metrics["performance"].get("avg_hold_time_seconds"))),
+                ("Closed Trades", str(review_metrics["performance"].get("trade_count") or 0)),
+                ("Current Streak", str((review_metrics["performance"].get("current_streak") or {}).get("label") or "n/a")),
+                ("Avg Win", _format_metric(review_metrics["performance"].get("avg_win"))),
+                ("Avg Loss", _format_metric(review_metrics["performance"].get("avg_loss"), signed=True)),
+            ]
+            performance_summary_html = "".join(
+                (
+                    "<div class='review-summary-ribbon-item'>"
+                    f"<div class='review-summary-ribbon-label'>{escape(label)}</div>"
+                    f"<div class='review-summary-ribbon-value'>{escape(value)}</div>"
+                    "</div>"
+                )
+                for label, value in performance_summary_items
+            )
+            room_content_html = render_dashboard_review_room(
+                active_review_view=review_view,
+                daily_review_html="",
+                performance_summary_html=performance_summary_html,
+                round_trip_detail_html=closed_trades_html,
+                leg_count_aggregate_html=leg_count_aggregate_html,
+                leg_index_aggregate_html=leg_index_aggregate_html,
+                stop_slippage_html=stop_slippage_html,
+            )
     else:
+        recent_signal_decisions = snapshot.get("recent_signal_decisions") or []
+        config_html = (
+            f"<div class='config-panel'>"
+            f"<div class='config-row'><span class='config-label'>Stop Budget</span><span>{escape(str(config.get('stop_budget_usdt') or 'n/a'))}</span></div>"
+            f"<div class='config-row'><span class='config-label'>Entry Window</span><span>{escape(str(config.get('entry_window') or 'n/a'))}</span></div>"
+            f"<div class='config-row'><span class='config-label'>Testnet</span><span class='{'config-value-true' if config.get('testnet') else 'config-value-false'}'>{'Yes' if config.get('testnet') else 'No'}</span></div>"
+            f"<div class='config-row'><span class='config-label'>Submit Orders</span><span class='{'config-value-true' if config.get('submit_orders') else 'config-value-false'}'>{'Yes' if config.get('submit_orders') else 'No'}</span></div>"
+            f"</div>"
+        )
+        runtime_db_path_display = snapshot.get("runtime_db_file") or "n/a"
+        recent_events_html = _build_recent_action_events_html(
+            recent_signal_decisions=recent_signal_decisions,
+            recent_events=recent_events,
+        )
+        health_items_html = "".join(
+            f"<div class='health-item status-{escape(item['status'].lower())}'>"
+            f"<span class='health-status-dot'></span>"
+            f"<span class='health-name'>{escape(item['name'])}</span>"
+            f"<span class='health-status'>{escape(item['status'])}</span>"
+            f"<span class='health-msg'>{escape(item['message'])}</span></div>"
+            for item in snapshot["health"]["items"]
+        )
+        warnings = snapshot.get("warnings", [])
+        diagnostics_html = (
+            "<div class='dashboard-section system-diagnostics-panel section-body'>"
+            "<div class='section-header'>SYSTEM DIAGNOSTICS</div>"
+            "<div class='decision-grid'>"
+            f"<div class='decision-item'><div class='decision-label'>Health Status</div><div class='decision-value'>{escape(str(health_status))}</div></div>"
+            f"<div class='decision-item'><div class='decision-label'>Data Freshness</div><div class='decision-value'>{escape(format_timestamp_for_display(latest_update_display))}</div></div>"
+            f"<div class='decision-item'><div class='decision-label'>Warning Count</div><div class='decision-value'>{escape(str(len(warnings)))}</div></div>"
+            "</div>"
+            "</div>"
+        )
+        warning_list_html = (
+            "<div class='dashboard-section system-warning-panel section-body'>"
+            "<div class='section-header'>ACTIVE WARNINGS</div>"
+            "<div class='system-warning-list'>"
+            + "".join(f"<div class='system-warning-item'>{escape(str(warning))}</div>" for warning in warnings[:5])
+            + "</div>"
+            "</div>"
+            if warnings
+            else ""
+        )
         room_content_html = render_dashboard_system_room(
             diagnostics_html=diagnostics_html,
             warning_list_html=warning_list_html,

@@ -123,6 +123,27 @@ class RuntimeSchemaTests(unittest.TestCase):
         self.assertEqual(audit_row, (None, None, "tick_result"))
         self.assertEqual(broker_row, (None, None, None))
 
+    def test_worker_connections_close_at_end_of_session(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from momentum_alpha import runtime_schema
+
+        with TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "runtime.db"
+            runtime_schema.bootstrap_runtime_db(path=path)
+
+            def read_snapshot() -> None:
+                with runtime_schema._connect(path, readonly=True) as connection:
+                    with runtime_schema._reuse_runtime_connection(path=path, connection=connection):
+                        with runtime_schema._connect(path, readonly=True) as nested:
+                            self.assertIs(connection, nested)
+                            nested.execute("SELECT 1")
+                with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed"):
+                    connection.execute("SELECT 1")
+
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                for _ in range(25):
+                    executor.submit(read_snapshot).result()
+
     def test_readonly_connection_behavior(self) -> None:
         from momentum_alpha import runtime_schema
 
@@ -196,6 +217,41 @@ class RuntimeSchemaTests(unittest.TestCase):
             cleared_stats = runtime_schema.get_sqlite_lock_stats()
             self.assertEqual(cleared_stats["total_immediate_acquires"], 0)
             self.assertEqual(cleared_stats["total_immediate_contentions"], 0)
+
+    def test_bootstrap_cache_skips_redundant_ddl_and_invalidates_on_file_replacement(self) -> None:
+        from unittest.mock import patch
+        from momentum_alpha import runtime_schema
+
+        runtime_schema.reset_bootstrap_cache()
+        with TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "runtime.db"
+            with patch.object(runtime_schema, "_migrate_runtime_db", wraps=runtime_schema._migrate_runtime_db) as migrate_spy:
+                runtime_schema.bootstrap_runtime_db(path=db_path)
+                runtime_schema.bootstrap_runtime_db(path=db_path)
+                self.assertEqual(migrate_spy.call_count, 1)
+
+                # Replacing the file with a new inode must trigger a fresh bootstrap.
+                replacement = Path(tmpdir) / "replacement.db"
+                replacement.write_bytes(b"")
+                replacement.replace(db_path)
+                runtime_schema.bootstrap_runtime_db(path=db_path)
+                self.assertEqual(migrate_spy.call_count, 2)
+
+    def test_runtime_write_session_batches_writes_on_single_connection(self) -> None:
+        from momentum_alpha import runtime_schema
+
+        with TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "runtime.db"
+            with runtime_schema.runtime_write_session(path=db_path) as outer_conn:
+                with runtime_schema._connect(db_path) as inner_conn:
+                    self.assertIs(inner_conn, outer_conn)
+                    inner_conn.execute(
+                        "INSERT INTO audit_events(timestamp, event_type, payload_json) VALUES (?, ?, ?)",
+                        ("2026-12-13T00:00:00+00:00", "batch_test", "{}"),
+                    )
+            with runtime_schema._connect(db_path, readonly=True) as read_conn:
+                count = read_conn.execute("SELECT COUNT(*) FROM audit_events WHERE event_type = 'batch_test'").fetchone()[0]
+                self.assertEqual(count, 1)
 
 
 if __name__ == "__main__":

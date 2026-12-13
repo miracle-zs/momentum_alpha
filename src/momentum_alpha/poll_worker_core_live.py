@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -23,6 +24,7 @@ from momentum_alpha.reconciliation import (
     merge_position_history,
     restore_state,
 )
+from momentum_alpha.runtime_schema import runtime_write_session
 from momentum_alpha.runtime_store import RuntimeStateStore
 from momentum_alpha.runtime_sync_state import RuntimeSyncStateStore
 from momentum_alpha.strategy_state_codec import StoredStrategyState
@@ -439,7 +441,18 @@ def run_once_live(
                         error=str(exc),
                     )
 
-    runtime_market = build_runtime_from_snapshots(snapshots=snapshots, config=strategy_config).market
+    market_symbols_needed = {
+        *initial_state.positions,
+        *(order.get("symbol") for order in result.execution_plan.stop_orders if order.get("symbol")),
+    }
+    runtime_market = (
+        build_runtime_from_snapshots(
+            snapshots=[s for s in snapshots if s["symbol"] in market_symbols_needed],
+            config=strategy_config,
+        ).market
+        if market_symbols_needed
+        else {}
+    )
     if restore_positions and initial_state is not None:
         initial_uncovered_stop_symbols = find_uncovered_stop_symbols(
             state=initial_state,
@@ -719,276 +732,293 @@ def run_once_live(
             for item in result.runtime_result.decision.skipped_base_entries
         ]
         account_info = account_snapshot.account_info
+        telemetry_symbols = {
+            *result.runtime_result.next_state.positions,
+            *(intent.symbol for intent in result.runtime_result.decision.base_entries),
+            *(intent.symbol for intent in result.runtime_result.decision.add_on_entries),
+            *skipped_base_symbols,
+            *(skipped.symbol for skipped in result.runtime_result.decision.skipped_add_ons),
+            *result.runtime_result.decision.updated_stop_prices,
+        }
         market_payloads, leader_gap_pct = _build_market_context_payloads(
             snapshots=snapshots,
             exchange_symbols=(
                 market_data_cache.exchange_symbol_map(client=client) if market_data_cache is not None else None
             ),
+            top_n=5,
+            include_symbols=telemetry_symbols,
         )
         decision_id = build_decision_id(now=now)
-        audit_recorder.record(
-            event_type="tick_result",
-            now=now,
-            decision_id=decision_id,
-            payload={
-                "decision_id": decision_id,
-                "symbol_count": len(snapshots),
-                "base_entry_symbols": [intent.symbol for intent in result.runtime_result.decision.base_entries],
-                "skipped_base_symbols": skipped_base_symbols,
-                "add_on_symbols": [intent.symbol for intent in result.runtime_result.decision.add_on_entries],
-                "updated_stop_symbols": sorted(result.runtime_result.decision.updated_stop_prices),
-                "previous_leader_symbol": previous_leader_symbol,
-                "next_previous_leader_symbol": result.runtime_result.next_state.previous_leader_symbol,
-                "broker_response_count": len(result.broker_responses),
-                "entry_order_failure_count": len(entry_order_failures),
-                "stop_order_failure_count": len(stop_order_failures),
-                "stop_replacement_count": len(stop_replacements),
-                "stop_replacement_failure_count": len(stop_replacement_failures),
-                "missing_held_symbols": missing_held_symbols,
-                "stop_protection_status": stop_protection_status,
-                "unprotected_position_symbols": unprotected_position_symbols,
-                "stop_protection_check_error": stop_protection_check_error,
-                "entry_submission_blocked_by_stop_protection": entries_blocked_by_stop_protection,
-                "account_rest_weight": account_snapshot.request_weight,
-                "account_full_sync": account_snapshot.full_sync,
-            },
+        audit_db_path = getattr(audit_recorder, "runtime_db_path", None)
+        write_ctx = (
+            runtime_write_session(path=audit_db_path)
+            if audit_db_path is not None
+            else nullcontext()
         )
-        position_count = len(result.runtime_result.next_state.positions)
-        order_status_count = len(account_snapshot.order_statuses)
-        signal_records: list[tuple[str, str | None, str | None, dict]] = []
-        stop_budget_usdt = strategy_config.stop_budget_usdt
-        for sequence, intent in enumerate([*result.runtime_result.decision.base_entries, *result.runtime_result.decision.add_on_entries]):
-            signal_records.append(
-                (
-                    "base_entry" if intent.leg_type == "base" else "add_on",
-                    intent.symbol,
-                    build_order_intent_id(symbol=intent.symbol, opened_at=now, leg_type=intent.leg_type, sequence=sequence),
-                    {
-                        "leg_type": intent.leg_type,
-                        "stop_price": str(intent.stop_price),
-                        **{key: value for key, value in market_payloads.get(intent.symbol, {}).items() if value is not None},
-                    },
-                )
-            )
-        signal_records.extend(
-            (
-                "base_entry_skipped",
-                skipped.symbol,
-                skipped.shadow_opportunity_id,
-                {
-                    "leg_type": "base",
-                    "blocked_reason": skipped.reason,
-                    "base_signal_sequence": skipped.base_signal_sequence,
-                    "first_base_signal_at": skipped.first_base_signal_at.isoformat(),
-                    "shadow_opportunity_id": skipped.shadow_opportunity_id,
-                    "stop_price": str(skipped.stop_price),
-                    "stop_budget_usdt": str(stop_budget_usdt),
-                    **{
-                        key: value
-                        for key, value in market_payloads.get(skipped.symbol, {}).items()
-                        if value is not None
-                    },
-                },
-            )
-            for skipped in result.runtime_result.decision.skipped_base_entries
-        )
-        signal_records.extend(
-            (
-                "add_on_shadow" if skipped.shadow_only else "add_on_skipped",
-                skipped.symbol,
-                None,
-                {
-                    "leg_type": "add_on",
-                    "blocked_reason": skipped.reason,
-                    "stop_price": str(skipped.stop_price),
-                    "shadow_only": skipped.shadow_only,
-                    "would_add_on_under_previous_strategy": True,
-                    "coverage_fee_rate": str(strategy_config.taker_fee_rate),
-                    **(
-                        {"base_opened_at": skipped.base_opened_at.isoformat()}
-                        if skipped.base_opened_at is not None
-                        else {}
-                    ),
-                    **(
-                        {"base_age_minutes": str(skipped.base_age_minutes)}
-                        if skipped.base_age_minutes is not None
-                        else {}
-                    ),
-                    **(
-                        {"expected_net_pnl_at_stop": str(skipped.expected_net_pnl_at_stop)}
-                        if skipped.expected_net_pnl_at_stop is not None
-                        else {}
-                    ),
-                    **(
-                        {"candidate_quantity": str(skipped.candidate_quantity)}
-                        if skipped.candidate_quantity is not None
-                        else {}
-                    ),
-                    **{key: value for key, value in market_payloads.get(skipped.symbol, {}).items() if value is not None},
-                },
-            )
-            for skipped in result.runtime_result.decision.skipped_add_ons
-        )
-        signal_records.extend(
-            (
-                "stop_update",
-                symbol,
-                None,
-                {
-                    "stop_price": str(stop_price),
-                    **{key: value for key, value in market_payloads.get(symbol, {}).items() if value is not None},
-                },
-            )
-            for symbol, stop_price in sorted(result.runtime_result.decision.updated_stop_prices.items())
-        )
-        if not signal_records:
-            signal_records.append(
-                (
-                    "no_action",
-                    result.runtime_result.next_state.previous_leader_symbol,
-                    None,
-                    (
-                        {"blocked_reason": result.runtime_result.decision.blocked_reason}
-                        if result.runtime_result.decision.blocked_reason is not None
-                        else {}
-                    ),
-                )
-            )
-        for decision_type, symbol, intent_id, payload in signal_records:
-            _record_signal_decision(
-                audit_recorder=audit_recorder,
+        with write_ctx:
+            audit_recorder.record(
+                event_type="tick_result",
                 now=now,
                 decision_id=decision_id,
-                intent_id=intent_id,
-                decision_type=decision_type,
-                symbol=symbol,
-                previous_leader_symbol=previous_leader_symbol,
-                next_leader_symbol=result.runtime_result.next_state.previous_leader_symbol,
+                payload={
+                    "decision_id": decision_id,
+                    "symbol_count": len(snapshots),
+                    "base_entry_symbols": [intent.symbol for intent in result.runtime_result.decision.base_entries],
+                    "skipped_base_symbols": skipped_base_symbols,
+                    "add_on_symbols": [intent.symbol for intent in result.runtime_result.decision.add_on_entries],
+                    "updated_stop_symbols": sorted(result.runtime_result.decision.updated_stop_prices),
+                    "previous_leader_symbol": previous_leader_symbol,
+                    "next_previous_leader_symbol": result.runtime_result.next_state.previous_leader_symbol,
+                    "broker_response_count": len(result.broker_responses),
+                    "entry_order_failure_count": len(entry_order_failures),
+                    "stop_order_failure_count": len(stop_order_failures),
+                    "stop_replacement_count": len(stop_replacements),
+                    "stop_replacement_failure_count": len(stop_replacement_failures),
+                    "missing_held_symbols": missing_held_symbols,
+                    "stop_protection_status": stop_protection_status,
+                    "unprotected_position_symbols": unprotected_position_symbols,
+                    "stop_protection_check_error": stop_protection_check_error,
+                    "entry_submission_blocked_by_stop_protection": entries_blocked_by_stop_protection,
+                    "account_rest_weight": account_snapshot.request_weight,
+                    "account_full_sync": account_snapshot.full_sync,
+                },
+            )
+            position_count = len(result.runtime_result.next_state.positions)
+            order_status_count = len(account_snapshot.order_statuses)
+            signal_records: list[tuple[str, str | None, str | None, dict]] = []
+            stop_budget_usdt = strategy_config.stop_budget_usdt
+            for sequence, intent in enumerate([*result.runtime_result.decision.base_entries, *result.runtime_result.decision.add_on_entries]):
+                signal_records.append(
+                    (
+                        "base_entry" if intent.leg_type == "base" else "add_on",
+                        intent.symbol,
+                        build_order_intent_id(symbol=intent.symbol, opened_at=now, leg_type=intent.leg_type, sequence=sequence),
+                        {
+                            "leg_type": intent.leg_type,
+                            "stop_price": str(intent.stop_price),
+                            **{key: value for key, value in market_payloads.get(intent.symbol, {}).items() if value is not None},
+                        },
+                    )
+                )
+            signal_records.extend(
+                (
+                    "base_entry_skipped",
+                    skipped.symbol,
+                    skipped.shadow_opportunity_id,
+                    {
+                        "leg_type": "base",
+                        "blocked_reason": skipped.reason,
+                        "base_signal_sequence": skipped.base_signal_sequence,
+                        "first_base_signal_at": skipped.first_base_signal_at.isoformat(),
+                        "shadow_opportunity_id": skipped.shadow_opportunity_id,
+                        "stop_price": str(skipped.stop_price),
+                        "stop_budget_usdt": str(stop_budget_usdt),
+                        **{
+                            key: value
+                            for key, value in market_payloads.get(skipped.symbol, {}).items()
+                            if value is not None
+                        },
+                    },
+                )
+                for skipped in result.runtime_result.decision.skipped_base_entries
+            )
+            signal_records.extend(
+                (
+                    "add_on_shadow" if skipped.shadow_only else "add_on_skipped",
+                    skipped.symbol,
+                    None,
+                    {
+                        "leg_type": "add_on",
+                        "blocked_reason": skipped.reason,
+                        "stop_price": str(skipped.stop_price),
+                        "shadow_only": skipped.shadow_only,
+                        "would_add_on_under_previous_strategy": True,
+                        "coverage_fee_rate": str(strategy_config.taker_fee_rate),
+                        **(
+                            {"base_opened_at": skipped.base_opened_at.isoformat()}
+                            if skipped.base_opened_at is not None
+                            else {}
+                        ),
+                        **(
+                            {"base_age_minutes": str(skipped.base_age_minutes)}
+                            if skipped.base_age_minutes is not None
+                            else {}
+                        ),
+                        **(
+                            {"expected_net_pnl_at_stop": str(skipped.expected_net_pnl_at_stop)}
+                            if skipped.expected_net_pnl_at_stop is not None
+                            else {}
+                        ),
+                        **(
+                            {"candidate_quantity": str(skipped.candidate_quantity)}
+                            if skipped.candidate_quantity is not None
+                            else {}
+                        ),
+                        **{key: value for key, value in market_payloads.get(skipped.symbol, {}).items() if value is not None},
+                    },
+                )
+                for skipped in result.runtime_result.decision.skipped_add_ons
+            )
+            signal_records.extend(
+                (
+                    "stop_update",
+                    symbol,
+                    None,
+                    {
+                        "stop_price": str(stop_price),
+                        **{key: value for key, value in market_payloads.get(symbol, {}).items() if value is not None},
+                    },
+                )
+                for symbol, stop_price in sorted(result.runtime_result.decision.updated_stop_prices.items())
+            )
+            if not signal_records:
+                signal_records.append(
+                    (
+                        "no_action",
+                        result.runtime_result.next_state.previous_leader_symbol,
+                        None,
+                        (
+                            {"blocked_reason": result.runtime_result.decision.blocked_reason}
+                            if result.runtime_result.decision.blocked_reason is not None
+                            else {}
+                        ),
+                    )
+                )
+            for decision_type, symbol, intent_id, payload in signal_records:
+                _record_signal_decision(
+                    audit_recorder=audit_recorder,
+                    now=now,
+                    decision_id=decision_id,
+                    intent_id=intent_id,
+                    decision_type=decision_type,
+                    symbol=symbol,
+                    previous_leader_symbol=previous_leader_symbol,
+                    next_leader_symbol=result.runtime_result.next_state.previous_leader_symbol,
+                    position_count=position_count,
+                    order_status_count=order_status_count,
+                    broker_response_count=len(result.broker_responses),
+                    stop_replacement_count=len(stop_replacements),
+                    payload=payload,
+                )
+            market_context = _build_snapshot_market_context_payload(
+                leader_symbol=result.runtime_result.next_state.previous_leader_symbol,
+                market_payloads=market_payloads,
+                leader_gap_pct=leader_gap_pct,
+            )
+            _record_position_snapshot(
+                audit_recorder=audit_recorder,
+                now=now,
+                leader_symbol=result.runtime_result.next_state.previous_leader_symbol,
+                decision_id=decision_id,
                 position_count=position_count,
                 order_status_count=order_status_count,
-                broker_response_count=len(result.broker_responses),
-                stop_replacement_count=len(stop_replacements),
-                payload=payload,
-            )
-        market_context = _build_snapshot_market_context_payload(
-            leader_symbol=result.runtime_result.next_state.previous_leader_symbol,
-            market_payloads=market_payloads,
-            leader_gap_pct=leader_gap_pct,
-        )
-        _record_position_snapshot(
-            audit_recorder=audit_recorder,
-            now=now,
-            leader_symbol=result.runtime_result.next_state.previous_leader_symbol,
-            decision_id=decision_id,
-            position_count=position_count,
-            order_status_count=order_status_count,
-            symbol_count=len(snapshots),
-            submit_orders=submit_orders,
-            restore_positions=restore_positions,
-            execute_stop_replacements=execute_stop_replacements,
-            positions=result.runtime_result.next_state.positions,
-            market_payloads=market_payloads,
-            market_context=market_context,
-            payload={
-                "decision_id": decision_id,
-                "base_entry_symbols": [intent.symbol for intent in result.runtime_result.decision.base_entries],
-                "skipped_base_symbols": skipped_base_symbols,
-                "add_on_symbols": [intent.symbol for intent in result.runtime_result.decision.add_on_entries],
-                "updated_stop_symbols": sorted(result.runtime_result.decision.updated_stop_prices),
-                "stop_protection_status": stop_protection_status,
-                "unprotected_position_symbols": unprotected_position_symbols,
-            },
-        )
-        _record_account_snapshot(
-            audit_recorder=audit_recorder,
-            now=now,
-            leader_symbol=result.runtime_result.next_state.previous_leader_symbol,
-            decision_id=decision_id,
-            position_count=position_count,
-            open_order_count=order_status_count,
-            account_info=account_info,
-            payload={
-                "decision_id": decision_id,
-                "symbol_count": len(snapshots),
-                "base_entry_symbols": [intent.symbol for intent in result.runtime_result.decision.base_entries],
-                "add_on_symbols": [intent.symbol for intent in result.runtime_result.decision.add_on_entries],
-                "updated_stop_symbols": sorted(result.runtime_result.decision.updated_stop_prices),
-            },
-        )
-        if result.broker_responses:
-            audit_recorder.record(
-                event_type="broker_submit",
-                now=now,
-                decision_id=decision_id,
-                payload={"responses": result.broker_responses, "decision_id": decision_id},
-            )
-            _record_broker_orders(
-                audit_recorder=audit_recorder,
-                now=now,
-                responses=result.broker_responses,
-                action_type="submit_order",
-                decision_id=decision_id,
-            )
-        order_submit_failures = [*entry_order_failures, *stop_order_failures]
-        if order_submit_failures:
-            audit_recorder.record(
-                event_type="broker_submit_failures",
-                now=now,
-                decision_id=decision_id,
-                payload={"failures": order_submit_failures, "decision_id": decision_id},
-            )
-            _record_broker_orders(
-                audit_recorder=audit_recorder,
-                now=now,
-                responses=order_submit_failures,
-                action_type="submit_order_failed",
-                decision_id=decision_id,
-            )
-        if stop_replacement_responses:
-            audit_recorder.record(
-                event_type="broker_replace",
-                now=now,
-                decision_id=decision_id,
-                payload={"responses": stop_replacement_responses, "decision_id": decision_id},
-            )
-            _record_broker_orders(
-                audit_recorder=audit_recorder,
-                now=now,
-                responses=stop_replacement_responses,
-                action_type="replace_stop_order",
-                decision_id=decision_id,
-            )
-        if stop_replacements:
-            audit_recorder.record(
-                event_type="stop_replacements",
-                now=now,
-                decision_id=decision_id,
+                symbol_count=len(snapshots),
+                submit_orders=submit_orders,
+                restore_positions=restore_positions,
+                execute_stop_replacements=execute_stop_replacements,
+                positions=result.runtime_result.next_state.positions,
+                market_payloads=market_payloads,
+                market_context=market_context,
                 payload={
-                    "replacements": [(symbol, str(stop_price)) for symbol, stop_price in stop_replacements],
                     "decision_id": decision_id,
+                    "base_entry_symbols": [intent.symbol for intent in result.runtime_result.decision.base_entries],
+                    "skipped_base_symbols": skipped_base_symbols,
+                    "add_on_symbols": [intent.symbol for intent in result.runtime_result.decision.add_on_entries],
+                    "updated_stop_symbols": sorted(result.runtime_result.decision.updated_stop_prices),
+                    "stop_protection_status": stop_protection_status,
+                    "unprotected_position_symbols": unprotected_position_symbols,
                 },
             )
-        if stop_replacement_failures:
-            audit_recorder.record(
-                event_type="stop_replacement_failures",
+            _record_account_snapshot(
+                audit_recorder=audit_recorder,
                 now=now,
+                leader_symbol=result.runtime_result.next_state.previous_leader_symbol,
                 decision_id=decision_id,
-                payload={"failures": stop_replacement_failures, "decision_id": decision_id},
-            )
-        if stop_protection_status in {"unprotected", "check_failed"} or (
-            submit_orders and stop_protection_status == "pending_execution"
-        ):
-            audit_recorder.record(
-                event_type="stop_protection_unconfirmed",
-                now=now,
-                decision_id=decision_id,
+                position_count=position_count,
+                open_order_count=order_status_count,
+                account_info=account_info,
                 payload={
-                    "status": stop_protection_status,
-                    "symbols": unprotected_position_symbols,
-                    "error": stop_protection_check_error,
                     "decision_id": decision_id,
+                    "symbol_count": len(snapshots),
+                    "base_entry_symbols": [intent.symbol for intent in result.runtime_result.decision.base_entries],
+                    "add_on_symbols": [intent.symbol for intent in result.runtime_result.decision.add_on_entries],
+                    "updated_stop_symbols": sorted(result.runtime_result.decision.updated_stop_prices),
                 },
             )
+            if result.broker_responses:
+                audit_recorder.record(
+                    event_type="broker_submit",
+                    now=now,
+                    decision_id=decision_id,
+                    payload={"responses": result.broker_responses, "decision_id": decision_id},
+                )
+                _record_broker_orders(
+                    audit_recorder=audit_recorder,
+                    now=now,
+                    responses=result.broker_responses,
+                    action_type="submit_order",
+                    decision_id=decision_id,
+                )
+            order_submit_failures = [*entry_order_failures, *stop_order_failures]
+            if order_submit_failures:
+                audit_recorder.record(
+                    event_type="broker_submit_failures",
+                    now=now,
+                    decision_id=decision_id,
+                    payload={"failures": order_submit_failures, "decision_id": decision_id},
+                )
+                _record_broker_orders(
+                    audit_recorder=audit_recorder,
+                    now=now,
+                    responses=order_submit_failures,
+                    action_type="submit_order_failed",
+                    decision_id=decision_id,
+                )
+            if stop_replacement_responses:
+                audit_recorder.record(
+                    event_type="broker_replace",
+                    now=now,
+                    decision_id=decision_id,
+                    payload={"responses": stop_replacement_responses, "decision_id": decision_id},
+                )
+                _record_broker_orders(
+                    audit_recorder=audit_recorder,
+                    now=now,
+                    responses=stop_replacement_responses,
+                    action_type="replace_stop_order",
+                    decision_id=decision_id,
+                )
+            if stop_replacements:
+                audit_recorder.record(
+                    event_type="stop_replacements",
+                    now=now,
+                    decision_id=decision_id,
+                    payload={
+                        "replacements": [(symbol, str(stop_price)) for symbol, stop_price in stop_replacements],
+                        "decision_id": decision_id,
+                    },
+                )
+            if stop_replacement_failures:
+                audit_recorder.record(
+                    event_type="stop_replacement_failures",
+                    now=now,
+                    decision_id=decision_id,
+                    payload={"failures": stop_replacement_failures, "decision_id": decision_id},
+                )
+            if stop_protection_status in {"unprotected", "check_failed"} or (
+                submit_orders and stop_protection_status == "pending_execution"
+            ):
+                audit_recorder.record(
+                    event_type="stop_protection_unconfirmed",
+                    now=now,
+                    decision_id=decision_id,
+                    payload={
+                        "status": stop_protection_status,
+                        "symbols": unprotected_position_symbols,
+                        "error": stop_protection_check_error,
+                        "decision_id": decision_id,
+                    },
+                )
     return RunOnceResult(
         runtime_result=result.runtime_result,
         broker_responses=result.broker_responses,

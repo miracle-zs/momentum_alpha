@@ -13,6 +13,25 @@ if str(SRC) not in sys.path:
 
 
 class RuntimeStoreTests(unittest.TestCase):
+    def test_peak_risk_includes_prior_stop_and_last_update_at_exit(self) -> None:
+        from decimal import Decimal
+        from momentum_alpha.runtime_analytics_rebuild import _timeline_peak_cumulative_risk
+
+        opened = datetime(2026, 4, 15, 14, 0, tzinfo=timezone.utc)
+        closed = opened + timedelta(minutes=5)
+        stops = [
+            (opened - timedelta(minutes=2), Decimal("1")),
+            (opened - timedelta(minutes=1), Decimal("95")),
+            (closed, Decimal("70")),
+            (closed, Decimal("90")),
+            (closed + timedelta(seconds=1), Decimal("50")),
+        ]
+        for events, expected in [(stops[:2], 10), (stops, 20)]:
+            self.assertEqual(_timeline_peak_cumulative_risk(
+                legs=[{"opened_at": opened.isoformat(), "quantity": "2", "entry_price": "100"}],
+                opened_at=opened, closed_at=closed, trade_side="BUY", stop_events=events,
+            ), Decimal(expected))
+
     def test_runtime_state_store_retries_locked_transaction_start(self) -> None:
         from unittest.mock import patch
 
@@ -31,7 +50,7 @@ class RuntimeStoreTests(unittest.TestCase):
                 return None
 
         connection = Connection()
-        with patch("momentum_alpha.runtime_state_store.time.sleep") as sleep:
+        with patch("momentum_alpha.runtime_schema.time.sleep") as sleep:
             _begin_immediate_with_retry(connection)
 
         self.assertEqual(connection.begin_attempts, 3)

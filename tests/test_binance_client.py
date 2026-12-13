@@ -873,3 +873,57 @@ class BinanceClientTests(unittest.TestCase):
         client.close_listen_key(listen_key="abc")
         self.assertEqual(client.requests[0].method, "DELETE")
         self.assertIsNone(client.requests[0].body)
+
+    def test_keepalive_opener_reuses_tcp_connection_and_decompresses_gzip(self) -> None:
+        import gzip
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+        from momentum_alpha.binance_client import BinanceRestClient
+
+        client_ports: list[int] = []
+        accept_encodings: list[str] = []
+
+        class KeepAliveHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self) -> None:  # noqa: N802
+                client_ports.append(self.client_address[1])
+                accept_encodings.append(self.headers.get("Accept-Encoding", ""))
+                body = gzip.compress(json.dumps({"ok": True, "path": self.path}).encode("utf-8"))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):  # noqa: A003
+                return
+
+        server = HTTPServer(("127.0.0.1", 0), KeepAliveHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            host, port = server.server_address
+            client = BinanceRestClient(
+                api_key="key",
+                api_secret="secret",
+                base_url=f"http://{host}:{port}",
+            )
+            try:
+                with patch("momentum_alpha.binance_client.getproxies", return_value={}):
+                    first = client.fetch_exchange_info()
+                    second = client.fetch_ticker_prices()
+                    third = client.fetch_ticker_price(symbol="BTCUSDT")
+            finally:
+                client.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+        self.assertTrue(first["ok"])
+        self.assertTrue(second["ok"])
+        self.assertTrue(third["ok"])
+        self.assertEqual(len(set(client_ports)), 1)
+        self.assertTrue(all("gzip" in enc.lower() for enc in accept_encodings))

@@ -435,7 +435,7 @@ class MainTests(unittest.TestCase):
         fake_connection = FakeConnection()
         runtime_db_path = Path("/tmp/runtime.db")
 
-        with patch("momentum_alpha.cli_backfill.sqlite3.connect", return_value=fake_connection):
+        with patch("momentum_alpha.runtime_schema.sqlite3.connect", return_value=fake_connection):
             with patch.object(Path, "exists", return_value=True):
                 exists = _account_flow_exists(
                     runtime_db_path=runtime_db_path,

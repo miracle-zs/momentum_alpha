@@ -179,7 +179,7 @@ class DashboardServerTests(unittest.TestCase):
                     handler.do_GET()
 
         self.assertEqual(load_snapshot.call_count, 1)
-        self.assertEqual(render_html.call_count, 2)
+        self.assertEqual(render_html.call_count, 1)
         self.assertTrue(render_html.call_args.kwargs["use_external_assets"])
 
     def test_live_summary_api_uses_lightweight_snapshot_loader(self) -> None:
@@ -252,11 +252,11 @@ class DashboardServerTests(unittest.TestCase):
             runtime_db_file.write_bytes(b"initial")
             with patch.object(
                 dashboard_server,
-                "load_dashboard_snapshot",
+                "load_dashboard_review_report",
                 return_value={
                     "daily_review_report": {"report_date": "2026-04-20"},
                 },
-            ) as full_loader:
+            ) as report_loader:
                 dashboard_server.run_dashboard_server(
                     host="127.0.0.1",
                     port=8080,
@@ -272,10 +272,93 @@ class DashboardServerTests(unittest.TestCase):
 
                 handler.do_GET()
 
-            self.assertEqual(full_loader.call_count, 1)
-            self.assertEqual(full_loader.call_args.kwargs["room"], "review")
+            report_loader.assert_called_once_with(runtime_db_file=runtime_db_file, report_date="2026-04-20")
             self.assertIn(b'"daily_review_report"', handler.wfile.getvalue())
             self.assertIn(b"2026-04-20", handler.wfile.getvalue())
+
+    def test_dashboard_server_gzips_responses_and_caches_api_serialization(self) -> None:
+        import gzip
+        from momentum_alpha import dashboard_server
+
+        captured = {}
+
+        class FakeServer:
+            def __init__(self, address, handler_class):
+                captured["handler_class"] = handler_class
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, traceback):
+                return False
+
+            def serve_forever(self):
+                return None
+
+        with TemporaryDirectory() as tmpdir:
+            runtime_db_file = Path(tmpdir) / "runtime.db"
+            runtime_db_file.write_bytes(b"initial")
+            large_snapshot = {
+                "runtime": {"latest_account_snapshot": {"equity": "1000"}},
+                "health": {"overall_status": "OK"},
+                "padding": "x" * 2048,
+            }
+            with (
+                patch.object(dashboard_server, "load_dashboard_snapshot", return_value=large_snapshot),
+                patch.object(
+                    dashboard_server,
+                    "build_dashboard_response_json",
+                    wraps=dashboard_server.build_dashboard_response_json,
+                ) as json_spy,
+            ):
+                dashboard_server.run_dashboard_server(
+                    host="127.0.0.1",
+                    port=8080,
+                    runtime_db_file=runtime_db_file,
+                    server_factory=FakeServer,
+                )
+                handler = captured["handler_class"].__new__(captured["handler_class"])
+                handler.path = "/api/dashboard"
+                handler.headers = {"Accept-Encoding": "gzip, deflate"}
+                headers: list[tuple[str, str]] = []
+                handler.send_response = lambda status: None
+                handler.send_header = lambda name, value: headers.append((name, value))
+                handler.end_headers = lambda: None
+
+                handler.wfile = BytesIO()
+                handler.do_GET()
+                first_body = handler.wfile.getvalue()
+
+                handler.wfile = BytesIO()
+                handler.do_GET()
+                second_body = handler.wfile.getvalue()
+
+        self.assertEqual(json_spy.call_count, 1)
+        self.assertEqual(first_body, second_body)
+        self.assertIn(("Content-Encoding", "gzip"), headers)
+        decompressed = gzip.decompress(first_body).decode("utf-8")
+        self.assertIn('"equity": "1000"', decompressed)
+
+    def test_load_dashboard_snapshot_does_not_crash_on_empty_live_state_readonly_db(self) -> None:
+        from datetime import datetime, timezone
+        from momentum_alpha.dashboard_data_loader import load_dashboard_snapshot
+        from momentum_alpha.runtime_schema import _connect, bootstrap_runtime_db
+
+        with TemporaryDirectory() as tmpdir:
+            runtime_db_file = Path(tmpdir) / "runtime.db"
+            bootstrap_runtime_db(path=runtime_db_file)
+            now = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+            with _connect(runtime_db_file) as conn:
+                conn.execute(
+                    "INSERT INTO account_snapshots(timestamp, source, position_count, open_order_count, equity, payload_json) VALUES (?, ?, ?, ?, ?, ?)",
+                    (now.isoformat(), "poll", 0, 0, "1000", "{}"),
+                )
+            snapshot = load_dashboard_snapshot(
+                now=now,
+                runtime_db_file=runtime_db_file,
+                account_range_key="1D",
+            )
+            self.assertEqual(snapshot["runtime"]["latest_account_snapshot"]["equity"], "1000")
 
 
 if __name__ == "__main__":

@@ -18,6 +18,32 @@ if str(SRC) not in sys.path:
 
 
 class DashboardTests(unittest.TestCase):
+    def test_system_and_daily_html_match_full_snapshot_without_loading_trade_or_chart_history(self) -> None:
+        from momentum_alpha import dashboard_data_loader as loader
+        from momentum_alpha.dashboard import render_dashboard_html
+        from momentum_alpha.runtime_store import insert_audit_event
+
+        with TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "runtime.db"
+            now = datetime(2026, 4, 17, 1, 0, tzinfo=timezone.utc)
+            for name in ("tick_result", "broker_submit", "poll_tick"):
+                insert_audit_event(path=path, timestamp=now, source="poll", event_type=name, payload={})
+            full = loader.load_dashboard_snapshot(now=now, runtime_db_file=path)
+            with (
+                patch.object(loader, "fetch_account_flows_since", side_effect=AssertionError),
+                patch.object(loader, "fetch_trade_round_trips_for_range", side_effect=AssertionError),
+                patch.object(loader, "fetch_account_snapshots_for_range", side_effect=AssertionError),
+                patch.object(loader, "fetch_position_snapshots_for_range", side_effect=AssertionError),
+            ):
+                for room in ("system", "review"):
+                    scoped = loader.load_dashboard_snapshot(
+                        now=now, runtime_db_file=path, room=room, review_view="daily",
+                    )
+                    self.assertEqual(
+                        render_dashboard_html(scoped, active_room=room, review_view="daily"),
+                        render_dashboard_html(full, active_room=room, review_view="daily"),
+                    )
+
     def test_dashboard_module_exports_public_entrypoints(self) -> None:
         from momentum_alpha import dashboard
 
@@ -680,6 +706,11 @@ class DashboardTests(unittest.TestCase):
                 runtime_db_file=runtime_db_file,
                 report_date="2026-04-20",
             )
+            from momentum_alpha.dashboard_data_loader import load_dashboard_review_report
+            fallback = load_dashboard_review_report(runtime_db_file=runtime_db_file, report_date="2026-04-19")
+            self.assertEqual(fallback["daily_review_report"]["requested_report_date"], "2026-04-19")
+            self.assertEqual(fallback["daily_review_report"]["selected_report_date"], "2026-04-21")
+            self.assertEqual(fallback["warnings"], ["daily review report missing for report_date=2026-04-19"])
 
         self.assertEqual(snapshot["daily_review_report"]["report_date"], "2026-04-20")
         self.assertEqual(snapshot["daily_review_report"]["payload"]["rows"][0]["symbol"], "OLD")
@@ -3504,16 +3535,13 @@ console.log(JSON.stringify(cases));
         self.assertNotIn("fetch(`/api/dashboard/timeseries", html)
         self.assertIn('window.location.pathname.replace(/\\/$/, "")', html)
 
-    def test_account_overview_js_supports_requested_range_windows(self) -> None:
+    def test_account_overview_js_requests_server_range_windows(self) -> None:
         from momentum_alpha.dashboard import render_dashboard_html
 
         html = render_dashboard_html(self._build_tabbed_snapshot(), active_room="review")
 
-        self.assertIn("'1H': 1", html)
-        self.assertIn("'1D': 24", html)
-        self.assertIn("'1W': 24 * 7", html)
-        self.assertIn("'1M': 24 * 30", html)
-        self.assertIn("'1Y': 24 * 365", html)
+        self.assertIn("function supportsLiveSeries(range)", html)
+        self.assertIn("return ['1H', '1D', '1W'].includes(range);", html)
         self.assertIn("localStorage.getItem('dashboard.account.range') || '1D'", html)
         self.assertIn("/api/dashboard/timeseries", html)
         self.assertIn("range=${encodeURIComponent(range)}", html)
@@ -4000,7 +4028,8 @@ console.log(JSON.stringify(cases));
 
         self.assertNotIn("window.location.reload()", html)
         self.assertIn("new DOMParser()", html)
-        self.assertIn("localStorage.getItem('dashboard.account.metric')", html)
+        self.assertIn("const ACCOUNT_METRIC_STORAGE_KEY = 'dashboard.account.metric';", html)
+        self.assertIn("localStorage.getItem(ACCOUNT_METRIC_STORAGE_KEY)", html)
         self.assertIn("localStorage.getItem('dashboard.account.range')", html)
         self.assertIn("window.location.search", html)
         self.assertIn("document.getElementById('manual-refresh-button')", html)

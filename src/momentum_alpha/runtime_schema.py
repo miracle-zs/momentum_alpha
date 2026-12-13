@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import atexit
+import os
 import sqlite3
+import threading
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -328,10 +331,65 @@ _REUSED_RUNTIME_CONNECTION: ContextVar[tuple[Path, sqlite3.Connection] | None] =
     "reused_runtime_connection",
     default=None,
 )
+_ORIGINAL_SQLITE_CONNECT = sqlite3.connect
+_BOOTSTRAPPED_DB_LOCK = threading.Lock()
+_BOOTSTRAPPED_DB_IDENTITIES: set[tuple[Path, int, int]] = set()
+_DASHBOARD_LIVE_SCHEMA_IDENTITIES: set[tuple[Path, int, int]] = set()
+_MAX_CACHED_DB_IDENTITIES = 256
+# Only the long-lived main thread keeps connections across operations.
+# HTTP and background worker threads share one per session, then close it.
+_MAIN_CONNECTIONS: dict[tuple[Path, bool], tuple[sqlite3.Connection, int, int]] = {}
+_MAX_MAIN_CONNECTIONS = 8
+
+
+def close_cached_runtime_connections() -> None:
+    for connection, _, _ in _MAIN_CONNECTIONS.values():
+        connection.close()
+    _MAIN_CONNECTIONS.clear()
+
+
+atexit.register(close_cached_runtime_connections)
 
 
 def _runtime_connection_key(path: Path) -> Path:
     return Path(path).resolve()
+
+
+def _db_file_identity(resolved_path: Path) -> tuple[Path, int, int] | None:
+    try:
+        stat = os.stat(resolved_path)
+    except OSError:
+        return None
+    if stat.st_size <= 0:
+        return None
+    return (resolved_path, stat.st_dev, stat.st_ino)
+
+
+def _is_db_bootstrapped(resolved_path: Path) -> bool:
+    identity = _db_file_identity(resolved_path)
+    if identity is None:
+        return False
+    with _BOOTSTRAPPED_DB_LOCK:
+        return identity in _BOOTSTRAPPED_DB_IDENTITIES
+
+
+def _mark_db_bootstrapped(resolved_path: Path) -> None:
+    identity = _db_file_identity(resolved_path)
+    if identity is None:
+        return
+    with _BOOTSTRAPPED_DB_LOCK:
+        if len(_BOOTSTRAPPED_DB_IDENTITIES) >= _MAX_CACHED_DB_IDENTITIES:
+            _BOOTSTRAPPED_DB_IDENTITIES.clear()
+        _BOOTSTRAPPED_DB_IDENTITIES.add(identity)
+        if len(_DASHBOARD_LIVE_SCHEMA_IDENTITIES) >= _MAX_CACHED_DB_IDENTITIES:
+            _DASHBOARD_LIVE_SCHEMA_IDENTITIES.clear()
+        _DASHBOARD_LIVE_SCHEMA_IDENTITIES.add(identity)
+
+
+def reset_bootstrap_cache() -> None:
+    with _BOOTSTRAPPED_DB_LOCK:
+        _BOOTSTRAPPED_DB_IDENTITIES.clear()
+        _DASHBOARD_LIVE_SCHEMA_IDENTITIES.clear()
 
 
 def _get_reused_runtime_connection(path: Path) -> sqlite3.Connection | None:
@@ -348,6 +406,16 @@ def _reuse_runtime_connection(*, path: Path, connection: sqlite3.Connection):
         yield connection
     finally:
         _REUSED_RUNTIME_CONNECTION.reset(token)
+
+
+@contextmanager
+def runtime_write_session(*, path: Path):
+    """Reuse a single SQLite write connection and transaction for batched operations."""
+    resolved_path = _runtime_connection_key(path)
+    bootstrap_runtime_db(path=resolved_path)
+    with _connect(resolved_path) as connection:
+        with _reuse_runtime_connection(path=resolved_path, connection=connection):
+            yield connection
 
 
 @dataclass
@@ -400,26 +468,32 @@ def begin_immediate_with_retry(
     connection.execute(f"PRAGMA busy_timeout={_SQLITE_RETRY_BUSY_TIMEOUT_MS}")
     start_time = time.monotonic()
     _LOCK_STATS.total_immediate_acquires += 1
-    for attempt in range(len(_SQLITE_LOCK_RETRY_DELAYS) + 1):
+    try:
+        for attempt in range(len(_SQLITE_LOCK_RETRY_DELAYS) + 1):
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                wait_time = time.monotonic() - start_time
+                if attempt > 0:
+                    _LOCK_STATS.total_immediate_contentions += 1
+                    _LOCK_STATS.total_wait_seconds += wait_time
+                    if wait_time > _LOCK_STATS.max_wait_seconds:
+                        _LOCK_STATS.max_wait_seconds = wait_time
+                    if logger_fn is not None:
+                        logger_fn(
+                            f"sqlite write lock acquired after contention (attempt={attempt + 1}, wait_seconds={wait_time:.4f})"
+                        )
+                return wait_time
+            except sqlite3.OperationalError as error:
+                if not is_sqlite_lock_error(error) or attempt == len(_SQLITE_LOCK_RETRY_DELAYS):
+                    raise
+                delay = _SQLITE_LOCK_RETRY_DELAYS[attempt]
+                time.sleep(delay)
+        return time.monotonic() - start_time
+    finally:
         try:
-            connection.execute("BEGIN IMMEDIATE")
-            wait_time = time.monotonic() - start_time
-            if attempt > 0:
-                _LOCK_STATS.total_immediate_contentions += 1
-                _LOCK_STATS.total_wait_seconds += wait_time
-                if wait_time > _LOCK_STATS.max_wait_seconds:
-                    _LOCK_STATS.max_wait_seconds = wait_time
-                if logger_fn is not None:
-                    logger_fn(
-                        f"sqlite write lock acquired after contention (attempt={attempt + 1}, wait_seconds={wait_time:.4f})"
-                    )
-            return wait_time
-        except sqlite3.OperationalError as error:
-            if not is_sqlite_lock_error(error) or attempt == len(_SQLITE_LOCK_RETRY_DELAYS):
-                raise
-            delay = _SQLITE_LOCK_RETRY_DELAYS[attempt]
-            time.sleep(delay)
-    return time.monotonic() - start_time
+            connection.execute("PRAGMA busy_timeout=30000")
+        except sqlite3.Error:
+            pass
 
 
 @contextmanager
@@ -430,27 +504,51 @@ def _connect(path: Path, *, readonly: bool = False):
         return
 
     resolved_path = Path(path).resolve()
+    key = (resolved_path, readonly)
+    keep_open = threading.current_thread() is threading.main_thread() and sqlite3.connect is _ORIGINAL_SQLITE_CONNECT
+    cached = _MAIN_CONNECTIONS.pop(key, None) if keep_open else None
+    if cached is not None:
+        connection, device, inode = cached
+        if _db_file_identity(resolved_path) == (resolved_path, device, inode):
+            _MAIN_CONNECTIONS[key] = cached
+            with connection:
+                yield connection
+            return
+        connection.close()
+
     if readonly:
         if not resolved_path.exists():
             raise FileNotFoundError(f"runtime database does not exist at {resolved_path}")
-        connection = sqlite3.connect(f"file:{resolved_path}?mode=ro", uri=True, timeout=30.0)
-        try:
-            connection.execute("PRAGMA busy_timeout=30000")
-            yield connection
-        finally:
-            connection.close()
-        return
+        connection = sqlite3.connect(f"{resolved_path.as_uri()}?mode=ro", uri=True, timeout=30.0)
+    else:
+        resolved_path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(resolved_path, timeout=30.0)
 
-    resolved_path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(resolved_path, timeout=30.0)
     try:
-        connection.execute("PRAGMA journal_mode=WAL")
-        connection.execute("PRAGMA synchronous=NORMAL")
+        if not readonly:
+            if not _is_db_bootstrapped(resolved_path):
+                connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("PRAGMA synchronous=NORMAL")
         connection.execute("PRAGMA busy_timeout=30000")
-        yield connection
-        connection.commit()
-    finally:
+        connection.execute("PRAGMA temp_store=MEMORY")
+        connection.execute("PRAGMA cache_size=-16000")
+        connection.execute("PRAGMA mmap_size=67108864")
+        if keep_open:
+            if len(_MAIN_CONNECTIONS) >= _MAX_MAIN_CONNECTIONS:
+                oldest, _, _ = _MAIN_CONNECTIONS.pop(next(iter(_MAIN_CONNECTIONS)))
+                oldest.close()
+            stat = resolved_path.stat()
+            _MAIN_CONNECTIONS[key] = (connection, stat.st_dev, stat.st_ino)
+    except BaseException:
         connection.close()
+        raise
+
+    try:
+        with connection:
+            yield connection
+    finally:
+        if not keep_open:
+            connection.close()
 
 
 def _ensure_columns(*, connection: sqlite3.Connection, table_name: str, column_definitions: tuple[str, ...]) -> None:
@@ -547,14 +645,25 @@ def _migrate_runtime_db(connection: sqlite3.Connection) -> None:
 
 
 def bootstrap_runtime_db(*, path: Path) -> None:
-    with _connect(path) as connection:
+    resolved_path = _runtime_connection_key(path)
+    if _is_db_bootstrapped(resolved_path):
+        return
+    with _connect(resolved_path) as connection:
+        connection.execute("PRAGMA journal_mode=WAL")
         connection.executescript(SCHEMA)
         _migrate_runtime_db(connection)
+    _mark_db_bootstrapped(resolved_path)
 
 
 def ensure_dashboard_live_schema(*, path: Path) -> None:
     """Create only the small live projection used by dashboard refreshes."""
-    with _connect(path) as connection:
+    resolved_path = _runtime_connection_key(path)
+    identity = _db_file_identity(resolved_path)
+    if identity is not None:
+        with _BOOTSTRAPPED_DB_LOCK:
+            if identity in _DASHBOARD_LIVE_SCHEMA_IDENTITIES:
+                return
+    with _connect(resolved_path) as connection:
         connection.executescript(
             """
             CREATE TABLE IF NOT EXISTS dashboard_live_state (
@@ -572,3 +681,9 @@ def ensure_dashboard_live_schema(*, path: Path) -> None:
                 ON dashboard_live_series(series_type, bucket_timestamp);
             """
         )
+    identity = _db_file_identity(resolved_path)
+    if identity is not None:
+        with _BOOTSTRAPPED_DB_LOCK:
+            if len(_DASHBOARD_LIVE_SCHEMA_IDENTITIES) >= _MAX_CACHED_DB_IDENTITIES:
+                _DASHBOARD_LIVE_SCHEMA_IDENTITIES.clear()
+            _DASHBOARD_LIVE_SCHEMA_IDENTITIES.add(identity)

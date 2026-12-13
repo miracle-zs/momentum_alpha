@@ -24,6 +24,8 @@ def _decimal_to_text(value: object | None) -> str | None:
 
 
 def _text_to_decimal(value: object | None) -> Decimal:
+    if isinstance(value, Decimal):
+        return value
     if value in (None, ""):
         return Decimal("0")
     try:
@@ -33,6 +35,8 @@ def _text_to_decimal(value: object | None) -> Decimal:
 
 
 def _text_to_optional_decimal(value: object | None) -> Decimal | None:
+    if isinstance(value, Decimal):
+        return value
     if value in (None, ""):
         return None
     try:

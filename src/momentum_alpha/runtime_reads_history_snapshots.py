@@ -12,7 +12,7 @@ def fetch_recent_position_snapshots(*, path: Path, limit: int = 20, require_posi
     if not path.exists():
         return []
     where_clause = "WHERE json_type(payload_json, '$.positions') IS NOT NULL" if require_positions else ""
-    with _connect(path) as connection:
+    with _connect(path, readonly=True) as connection:
         rows = connection.execute(
             f"""
             SELECT
@@ -79,7 +79,7 @@ def fetch_position_snapshots_for_range(
     if cutoff is not None:
         where_clause = f"{where_clause} {'AND' if where_clause else 'WHERE'} timestamp >= ?"
     params = () if cutoff is None else (cutoff.isoformat(),)
-    with _connect(path) as connection:
+    with _connect(path, readonly=True) as connection:
         rows = connection.execute(
             f"""
             SELECT
@@ -135,7 +135,7 @@ def fetch_position_snapshots_for_range(
 def fetch_recent_account_snapshots(*, path: Path, limit: int = 20) -> list[dict]:
     if not path.exists():
         return []
-    with _connect(path) as connection:
+    with _connect(path, readonly=True) as connection:
         rows = connection.execute(
             """
             SELECT
@@ -179,7 +179,7 @@ def fetch_recent_account_snapshots(*, path: Path, limit: int = 20) -> list[dict]
 def fetch_account_snapshots_for_window(*, path: Path, window_start: datetime, window_end: datetime) -> list[dict]:
     if not path.exists():
         return []
-    with _connect(path) as connection:
+    with _connect(path, readonly=True) as connection:
         rows = connection.execute(
             """
             SELECT
@@ -235,47 +235,36 @@ def fetch_account_snapshots_for_range(
     cutoff = None if window is None else now.astimezone(timezone.utc) - window
     where_clause = "" if cutoff is None else "WHERE timestamp >= ?"
     params = () if cutoff is None else (cutoff.isoformat(),)
-    with _connect(path) as connection:
+    with _connect(path, readonly=True) as connection:
         rows = connection.execute(
             f"""
             SELECT
-                id,
-                timestamp,
-                source,
-                decision_id,
-                intent_id,
-                wallet_balance,
-                available_balance,
-                equity,
-                unrealized_pnl,
-                position_count,
-                open_order_count,
-                leader_symbol,
-                payload_json
-            FROM (
+                snapshots.id,
+                snapshots.timestamp,
+                snapshots.source,
+                snapshots.decision_id,
+                snapshots.intent_id,
+                snapshots.wallet_balance,
+                snapshots.available_balance,
+                snapshots.equity,
+                snapshots.unrealized_pnl,
+                snapshots.position_count,
+                snapshots.open_order_count,
+                snapshots.leader_symbol,
+                snapshots.payload_json
+            FROM account_snapshots AS snapshots
+            JOIN (
                 SELECT
                     id,
-                    timestamp,
-                    source,
-                    decision_id,
-                    intent_id,
-                    wallet_balance,
-                    available_balance,
-                    equity,
-                    unrealized_pnl,
-                    position_count,
-                    open_order_count,
-                    leader_symbol,
-                    payload_json,
                     ROW_NUMBER() OVER (
                         PARTITION BY CAST(strftime('%s', timestamp) / ? AS INTEGER)
                         ORDER BY timestamp DESC, id DESC
                     ) AS rn
                 FROM account_snapshots
                 {where_clause}
-            )
-            WHERE rn = 1
-            ORDER BY timestamp DESC, id DESC
+            ) AS ranked ON ranked.id = snapshots.id
+            WHERE ranked.rn = 1
+            ORDER BY snapshots.timestamp DESC, snapshots.id DESC
             """,
             (bucket_seconds, *params),
         ).fetchall()

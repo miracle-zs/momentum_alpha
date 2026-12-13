@@ -142,8 +142,8 @@ def read_dashboard_live_series(
             """
             SELECT series_type, bucket_timestamp, payload_json
             FROM dashboard_live_series
-            WHERE bucket_timestamp >= ?
-            ORDER BY bucket_timestamp ASC
+            WHERE series_type IN ('account', 'position') AND bucket_timestamp >= ?
+            ORDER BY series_type, bucket_timestamp
             """,
             (cutoff,),
         ).fetchall()
@@ -152,8 +152,6 @@ def read_dashboard_live_series(
 
     series = {"account": [], "position": []}
     for series_type, bucket_timestamp, payload_json in rows:
-        if series_type not in series:
-            continue
         payload = _json_payload(payload_json)
         payload.setdefault("timestamp", bucket_timestamp)
         series[series_type].append(payload)
@@ -217,41 +215,45 @@ def hydrate_dashboard_live_snapshot(*, connection: sqlite3.Connection, snapshot:
         "latest_algo_order": (snapshot.get("recent_algo_orders") or [None])[0],
         "latest_stop_exit_summary": (snapshot.get("recent_stop_exit_summaries") or [None])[0],
     }
-    for state_key, payload in state_candidates.items():
-        _hydrate_state_if_missing(
-            connection=connection,
-            state=state,
-            state_key=state_key,
-            payload=payload,
-        )
+    try:
+        for state_key, payload in state_candidates.items():
+            _hydrate_state_if_missing(
+                connection=connection,
+                state=state,
+                state_key=state_key,
+                payload=payload,
+            )
 
-    if "account" not in series_types:
-        account_rows = sorted(
-            (row for row in snapshot.get("recent_account_snapshots") or [] if isinstance(row, dict)),
-            key=lambda row: row.get("timestamp") or "",
-        )
-        for row in account_rows:
-            if isinstance(row, dict):
-                upsert_dashboard_live_series(
-                    connection=connection,
-                    series_type="account",
-                    timestamp=row.get("timestamp"),
-                    payload=row,
-                )
-    if "position" not in series_types:
-        position_rows = sorted(
-            (
-                row
-                for row in (snapshot.get("recent_position_risk_snapshots") or snapshot.get("recent_position_snapshots") or [])
-                if isinstance(row, dict)
-            ),
-            key=lambda row: row.get("timestamp") or "",
-        )
-        for row in position_rows:
-            if isinstance(row, dict):
-                upsert_dashboard_live_series(
-                    connection=connection,
-                    series_type="position",
-                    timestamp=row.get("timestamp"),
-                    payload=row,
-                )
+        if "account" not in series_types:
+            account_rows = sorted(
+                (row for row in snapshot.get("recent_account_snapshots") or [] if isinstance(row, dict)),
+                key=lambda row: row.get("timestamp") or "",
+            )
+            for row in account_rows:
+                if isinstance(row, dict):
+                    upsert_dashboard_live_series(
+                        connection=connection,
+                        series_type="account",
+                        timestamp=row.get("timestamp"),
+                        payload=row,
+                    )
+        if "position" not in series_types:
+            position_rows = sorted(
+                (
+                    row
+                    for row in (snapshot.get("recent_position_risk_snapshots") or snapshot.get("recent_position_snapshots") or [])
+                    if isinstance(row, dict)
+                ),
+                key=lambda row: row.get("timestamp") or "",
+            )
+            for row in position_rows:
+                if isinstance(row, dict):
+                    upsert_dashboard_live_series(
+                        connection=connection,
+                        series_type="position",
+                        timestamp=row.get("timestamp"),
+                        payload=row,
+                    )
+    except sqlite3.OperationalError:
+        # Read-only connections cannot hydrate the live projection table.
+        return

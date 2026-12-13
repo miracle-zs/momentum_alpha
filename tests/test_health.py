@@ -13,6 +13,24 @@ if str(SRC) not in sys.path:
 
 
 class HealthTests(unittest.TestCase):
+    def test_latest_event_across_types_respects_cutoff_and_breaks_ties_by_id(self) -> None:
+        from momentum_alpha.health import _latest_audit_event
+        from momentum_alpha.runtime_store import insert_audit_event
+
+        with TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "runtime.db"
+            now = datetime(2026, 4, 15, 14, 0, tzinfo=timezone.utc)
+            for name in ("broker_replace", "broker_submit", "broker_replace", "unrelated"):
+                insert_audit_event(path=path, timestamp=now, event_type=name, payload={}, source="poll")
+            kinds = ("broker_replace", "broker_submit", "stop_replacements")
+            self.assertEqual(
+                _latest_audit_event(path=path, event_types=kinds, not_before=now),
+                (now, "broker_replace", now.isoformat()),
+            )
+            self.assertIsNone(_latest_audit_event(
+                path=path, event_types=kinds, not_before=now + timedelta(seconds=1),
+            ))
+
     def test_strategy_state_audit_query_failure_is_not_reported_healthy(self) -> None:
         from momentum_alpha.health import _check_strategy_state_freshness
         from momentum_alpha.runtime_store import RuntimeStateStore, StoredStrategyState

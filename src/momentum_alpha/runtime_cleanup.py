@@ -186,8 +186,11 @@ def prune_runtime_db(
             )
             total_archived = audit_arch + pos_arch + acct_arch + sig_arch + live_arch
             connection.execute("PRAGMA optimize")
+            connection.commit()
         finally:
             if has_archive:
+                if connection.in_transaction:
+                    connection.rollback()
                 try:
                     connection.execute("DETACH DATABASE archive_db")
                 except sqlite3.OperationalError:

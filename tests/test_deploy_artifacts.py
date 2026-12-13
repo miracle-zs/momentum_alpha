@@ -34,6 +34,39 @@ class DeployArtifactTests(unittest.TestCase):
             )
             return result.stdout.splitlines()
 
+    def _run_user_stream_healthcheck_wrapper(self, health_script_body: str):
+        with TemporaryDirectory() as tmpdir:
+            project_root = Path(tmpdir)
+            scripts_dir = project_root / "scripts"
+            scripts_dir.mkdir()
+
+            wrapper = scripts_dir / "restart_user_stream_if_unhealthy.sh"
+            wrapper.write_text((ROOT / "scripts" / wrapper.name).read_text())
+            wrapper.chmod(0o755)
+
+            health_script = scripts_dir / "check_health.sh"
+            health_script.write_text(f"#!/usr/bin/env bash\nset -euo pipefail\n{health_script_body}")
+            health_script.chmod(0o644)
+
+            fake_bin = project_root / "bin"
+            fake_bin.mkdir()
+            fake_systemctl = fake_bin / "systemctl"
+            fake_systemctl.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$SYSTEMCTL_CALLS"\n')
+            fake_systemctl.chmod(0o755)
+            systemctl_calls = project_root / "systemctl-calls.txt"
+
+            environment = os.environ.copy()
+            environment["PATH"] = f"{fake_bin}{os.pathsep}{environment['PATH']}"
+            environment["SYSTEMCTL_CALLS"] = str(systemctl_calls)
+            result = subprocess.run(
+                [str(wrapper)],
+                capture_output=True,
+                text=True,
+                env=environment,
+            )
+            calls = systemctl_calls.read_text().splitlines() if systemctl_calls.exists() else []
+            return result, calls
+
     def test_run_poll_script_prefers_project_venv_python(self) -> None:
         content = (ROOT / "scripts" / "run_poll.sh").read_text()
         self.assertIn('VENV_PYTHON="${PROJECT_ROOT}/.venv/bin/python"', content)
@@ -131,6 +164,32 @@ class DeployArtifactTests(unittest.TestCase):
         self.assertIn("check_health.sh", content)
         self.assertIn("user_stream_events status=FAIL", content)
         self.assertIn("systemctl restart momentum-alpha-user-stream.service", content)
+
+    def test_restart_helper_runs_non_executable_health_script(self) -> None:
+        result, systemctl_calls = self._run_user_stream_healthcheck_wrapper(
+            'printf "user_stream_events status=OK\\n"\n'
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("user_stream_events status=OK", result.stdout)
+        self.assertEqual(systemctl_calls, [])
+
+    def test_restart_helper_restarts_user_stream_when_health_check_fails(self) -> None:
+        result, systemctl_calls = self._run_user_stream_healthcheck_wrapper(
+            'printf "user_stream_events status=FAIL\\n"\nexit 1\n'
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(systemctl_calls, ["restart momentum-alpha-user-stream.service"])
+
+    def test_restart_helper_returns_health_command_failure(self) -> None:
+        result, systemctl_calls = self._run_user_stream_healthcheck_wrapper(
+            'printf "healthcheck command failed\\n"\nexit 42\n'
+        )
+
+        self.assertEqual(result.returncode, 42)
+        self.assertIn("healthcheck command failed", result.stdout)
+        self.assertEqual(systemctl_calls, [])
 
     def test_user_stream_healthcheck_timer_runs_restart_helper(self) -> None:
         service = (ROOT / "deploy" / "systemd" / "momentum-alpha-user-stream-healthcheck.service").read_text()

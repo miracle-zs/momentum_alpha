@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
+import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import sqlite3
@@ -28,11 +29,52 @@ from momentum_alpha.dashboard import (
     render_dashboard_body,
     render_dashboard_html,
 )
+from momentum_alpha.dashboard_data_loader import load_dashboard_review_report
 from momentum_alpha.operational_read_model import OperationalReadModel
 from momentum_alpha.runtime_schema import ensure_dashboard_live_schema
 
 
 _DASHBOARD_SNAPSHOT_CACHE_TTL_SECONDS = 5.0
+_GZIP_MIN_BYTES = 512
+_RESPONSE_BODY_CACHE_MAX_ENTRIES = 8
+
+
+class _DashboardHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def _compress_if_beneficial(raw_body: bytes) -> bytes | None:
+    if len(raw_body) < _GZIP_MIN_BYTES:
+        return None
+    compressed = gzip.compress(raw_body, compresslevel=1)
+    return compressed if len(compressed) < len(raw_body) else None
+
+
+class _ResponseBodyCache:
+    def __init__(self, *, max_entries: int = _RESPONSE_BODY_CACHE_MAX_ENTRIES) -> None:
+        self._max_entries = max(1, max_entries)
+        self._entries: dict[tuple[object, ...], tuple[dict, bytes, bytes | None]] = {}
+        self._lock = Lock()
+
+    def get_or_build(
+        self,
+        *,
+        key: tuple[object, ...],
+        snapshot: dict,
+        builder: Callable[[], bytes],
+    ) -> tuple[bytes, bytes | None]:
+        with self._lock:
+            cached = self._entries.get(key)
+            if cached is not None and cached[0] is snapshot:
+                return cached[1], cached[2]
+        raw_body = builder()
+        gzip_body = _compress_if_beneficial(raw_body)
+        with self._lock:
+            if key not in self._entries and len(self._entries) >= self._max_entries:
+                del self._entries[next(iter(self._entries))]
+            self._entries[key] = (snapshot, raw_body, gzip_body)
+        return raw_body, gzip_body
 
 
 def _runtime_db_signature(path: Path) -> tuple[tuple[int, int] | None, ...]:
@@ -83,7 +125,7 @@ def run_dashboard_server(
     user_stream_log_file: Path | None = None,
     runtime_db_file: Path,
     now_provider=None,
-    server_factory=ThreadingHTTPServer,
+    server_factory=_DashboardHTTPServer,
     stop_budget_usdt: str | None = None,
     entry_start_hour_utc: int = 1,
     entry_end_hour_utc: int = 23,
@@ -93,18 +135,23 @@ def run_dashboard_server(
     enable_background_updater: bool = False,
 ) -> int:
     now_provider = now_provider or datetime.now
-    server_factory = server_factory or ThreadingHTTPServer
+    server_factory = server_factory or _DashboardHTTPServer
+    css_bytes = render_dashboard_stylesheet().encode("utf-8")
+    js_bytes = render_dashboard_script_asset().encode("utf-8")
     static_assets = {
         DASHBOARD_CSS_ASSET_ROUTE: (
-            render_dashboard_stylesheet().encode("utf-8"),
+            css_bytes,
+            _compress_if_beneficial(css_bytes),
             "text/css; charset=utf-8",
         ),
         DASHBOARD_JS_ASSET_ROUTE: (
-            render_dashboard_script_asset().encode("utf-8"),
+            js_bytes,
+            _compress_if_beneficial(js_bytes),
             "application/javascript; charset=utf-8",
         ),
     }
     snapshot_cache = _DashboardSnapshotCache()
+    response_body_cache = _ResponseBodyCache()
     if read_model is None:
         read_model = OperationalReadModel(
             runtime_db_file=runtime_db_file,
@@ -127,6 +174,35 @@ def run_dashboard_server(
             pass
 
     class DashboardHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def _accepts_gzip(self) -> bool:
+            req_headers = getattr(self, "headers", None)
+            if req_headers is None:
+                return False
+            return "gzip" in str(req_headers.get("Accept-Encoding") or "").lower()
+
+        def _send_bytes(
+            self,
+            *,
+            raw_body: bytes,
+            gzip_body: bytes | None,
+            content_type: str,
+            cache_control: str | None = None,
+        ) -> None:
+            use_gzip = gzip_body is not None and self._accepts_gzip()
+            body = gzip_body if use_gzip else raw_body
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            if cache_control is not None:
+                self.send_header("Cache-Control", cache_control)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_GET(self) -> None:  # noqa: N802
             parsed_url = urlparse(self.path)
             supported_paths = {
@@ -140,18 +216,20 @@ def run_dashboard_server(
             }
             if parsed_url.path not in supported_paths:
                 self.send_response(404)
+                if getattr(self, "request_version", None) is not None:
+                    self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
 
             static_asset = static_assets.get(parsed_url.path)
             if static_asset is not None:
-                body, content_type = static_asset
-                self.send_response(200)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
-                self.end_headers()
-                self.wfile.write(body)
+                raw_body, gzip_body, content_type = static_asset
+                self._send_bytes(
+                    raw_body=raw_body,
+                    gzip_body=gzip_body,
+                    content_type=content_type,
+                    cache_control="public, max-age=31536000, immutable",
+                )
                 return
 
             query_params = parse_qs(parsed_url.query)
@@ -163,91 +241,117 @@ def run_dashboard_server(
                 query_params.get("live", ["0"])[0].lower() in {"1", "true", "yes"}
                 and parsed_url.path in {"/api/dashboard/summary", "/api/dashboard/timeseries"}
             )
-            requested_room = (
-                "live"
-                if live_requested
-                else (active_room if parsed_url.path == "/" else ("review" if parsed_url.path == "/api/dashboard/review" else None))
-            )
+            requested_room = active_room if parsed_url.path == "/" else None
             cache_key = (
-                "live" if live_requested else ("room:" + str(requested_room) if requested_room else "full"),
+                "live-api" if live_requested else requested_room,
+                review_view if requested_room == "review" else None,
                 account_range_key,
                 report_date,
             )
-            snapshot = snapshot_cache.get_or_load(
-                key=cache_key,
-                runtime_db_file=runtime_db_file,
-                loader=lambda: (
-                    load_dashboard_live_snapshot(
-                        now=now_provider().astimezone(),
-                        runtime_db_file=runtime_db_file,
-                        stop_budget_usdt=stop_budget_usdt,
-                        entry_start_hour_utc=entry_start_hour_utc,
-                        entry_end_hour_utc=entry_end_hour_utc,
-                        testnet=testnet,
-                        submit_orders=submit_orders,
-                        account_range_key=account_range_key,
-                        report_date=report_date,
-                    )
-                    if live_requested
-                    else load_dashboard_snapshot(
-                        now=now_provider().astimezone(),
-                        runtime_db_file=runtime_db_file,
-                        stop_budget_usdt=stop_budget_usdt,
-                        entry_start_hour_utc=entry_start_hour_utc,
-                        entry_end_hour_utc=entry_end_hour_utc,
-                        testnet=testnet,
-                        submit_orders=submit_orders,
-                        account_range_key=account_range_key,
-                        report_date=report_date,
-                        room=requested_room,
-                    )
-                ),
-            )
-            if parsed_url.path in {"/api/dashboard", "/api/dashboard/summary", "/api/dashboard/timeseries", "/api/dashboard/tables", "/api/dashboard/review"}:
-                if parsed_url.path == "/api/dashboard/summary":
-                    payload = build_dashboard_summary_payload(snapshot)
-                    if live_requested:
-                        health = snapshot.get("health") or {}
-                        payload["live_html"] = (
-                            render_dashboard_body(
-                                snapshot,
-                                active_room="live",
-                                account_range_key=account_range_key,
-                            )
-                            if isinstance(health.get("items"), list)
-                            else ""
+            if parsed_url.path == "/api/dashboard/review":
+                cache_key = ("report", report_date)
+                snapshot = snapshot_cache.get_or_load(
+                    key=cache_key,
+                    runtime_db_file=runtime_db_file,
+                    loader=lambda: load_dashboard_review_report(
+                        runtime_db_file=runtime_db_file, report_date=report_date,
+                    ),
+                )
+            elif (
+                enable_background_updater
+                and live_requested
+                and report_date is None
+                and read_model.is_fresh(room="live", account_range_key=account_range_key)
+            ):
+                snapshot = read_model.get_snapshot(room="live", account_range_key=account_range_key)
+            else:
+                snapshot = snapshot_cache.get_or_load(
+                    key=cache_key,
+                    runtime_db_file=runtime_db_file,
+                    loader=lambda: (
+                        load_dashboard_live_snapshot(
+                            now=now_provider().astimezone(),
+                            runtime_db_file=runtime_db_file,
+                            stop_budget_usdt=stop_budget_usdt,
+                            entry_start_hour_utc=entry_start_hour_utc,
+                            entry_end_hour_utc=entry_end_hour_utc,
+                            testnet=testnet,
+                            submit_orders=submit_orders,
+                            account_range_key=account_range_key,
+                            report_date=report_date,
                         )
-                elif parsed_url.path == "/api/dashboard/timeseries":
-                    payload = build_dashboard_timeseries_payload(snapshot)
-                elif parsed_url.path == "/api/dashboard/tables":
-                    payload = build_dashboard_tables_payload(snapshot)
-                elif parsed_url.path == "/api/dashboard/review":
-                    payload = {
-                        "daily_review_report": snapshot.get("daily_review_report"),
-                        "report_date": report_date or (snapshot.get("daily_review_report") or {}).get("report_date"),
-                    }
-                else:
-                    payload = snapshot
-                body = build_dashboard_response_json(payload).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                        if live_requested
+                        else load_dashboard_snapshot(
+                            now=now_provider().astimezone(),
+                            runtime_db_file=runtime_db_file,
+                            stop_budget_usdt=stop_budget_usdt,
+                            entry_start_hour_utc=entry_start_hour_utc,
+                            entry_end_hour_utc=entry_end_hour_utc,
+                            testnet=testnet,
+                            submit_orders=submit_orders,
+                            account_range_key=account_range_key,
+                            report_date=report_date,
+                            room=requested_room,
+                            review_view=review_view,
+                        )
+                    ),
+                )
+            if parsed_url.path in {"/api/dashboard", "/api/dashboard/summary", "/api/dashboard/timeseries", "/api/dashboard/tables", "/api/dashboard/review"}:
+                def _build_api_body() -> bytes:
+                    if parsed_url.path == "/api/dashboard/summary":
+                        payload = build_dashboard_summary_payload(snapshot)
+                        if live_requested:
+                            health = snapshot.get("health") or {}
+                            payload["live_html"] = (
+                                render_dashboard_body(
+                                    snapshot,
+                                    active_room="live",
+                                    account_range_key=account_range_key,
+                                )
+                                if isinstance(health.get("items"), list)
+                                else ""
+                            )
+                    elif parsed_url.path == "/api/dashboard/timeseries":
+                        payload = build_dashboard_timeseries_payload(snapshot)
+                    elif parsed_url.path == "/api/dashboard/tables":
+                        payload = build_dashboard_tables_payload(snapshot)
+                    elif parsed_url.path == "/api/dashboard/review":
+                        payload = {
+                            "daily_review_report": snapshot.get("daily_review_report"),
+                            "report_date": report_date or (snapshot.get("daily_review_report") or {}).get("report_date"),
+                        }
+                    else:
+                        payload = snapshot
+                    return build_dashboard_response_json(payload).encode("utf-8")
+
+                raw_body, gzip_body = response_body_cache.get_or_build(
+                    key=(parsed_url.path, *cache_key),
+                    snapshot=snapshot,
+                    builder=_build_api_body,
+                )
+                self._send_bytes(
+                    raw_body=raw_body,
+                    gzip_body=gzip_body,
+                    content_type="application/json; charset=utf-8",
+                )
                 return
             if parsed_url.path == "/":
-                body = render_dashboard_html(
-                    snapshot,
-                    active_room=active_room,
-                    review_view=review_view,
-                    account_range_key=account_range_key,
-                    use_external_assets=True,
-                ).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                raw_body, gzip_body = response_body_cache.get_or_build(
+                    key=(parsed_url.path, *cache_key),
+                    snapshot=snapshot,
+                    builder=lambda: render_dashboard_html(
+                        snapshot,
+                        active_room=active_room,
+                        review_view=review_view,
+                        account_range_key=account_range_key,
+                        use_external_assets=True,
+                    ).encode("utf-8"),
+                )
+                self._send_bytes(
+                    raw_body=raw_body,
+                    gzip_body=gzip_body,
+                    content_type="text/html; charset=utf-8",
+                )
                 return
         def log_message(self, format, *args):  # noqa: A003
             return

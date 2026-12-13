@@ -274,6 +274,7 @@ def dashboard_command(
         stop_budget_usdt=os.environ.get("STOP_BUDGET_USDT", "10"),
         testnet=runtime_settings["use_testnet"],
         submit_orders=submit_orders_env,
+        enable_background_updater=True,
     )
 
 
