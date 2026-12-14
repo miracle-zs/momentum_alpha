@@ -157,6 +157,12 @@ def run_forever(
             payload={"event_type": "poll_worker_start"},
         )
 
+    def _prepare_tick(now):
+        if rate_limited_until is not None and now < rate_limited_until:
+            return
+        # DNS and TLS must never delay the minute boundary.
+        threading.Thread(target=client.preconnect, name="binance-preconnect", daemon=True).start()
+
     def _run_once(now):
         nonlocal rate_limited_until, last_add_on_hour
         nonlocal last_auto_symbol_refresh_at
@@ -269,6 +275,7 @@ def run_forever(
             error_handler=_handle_error,
             stop_requested=shutdown_requested.is_set,
             on_missed_tick=_handle_missed_tick,
+            on_prepare=_prepare_tick if max_ticks is None and hasattr(client, "preconnect") else None,
         )
     finally:
         restore_shutdown_handlers()

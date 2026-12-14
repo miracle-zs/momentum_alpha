@@ -64,6 +64,33 @@ class PollWorkerTests(unittest.TestCase):
         self.assertTrue(callable(poll_worker.run_forever))
         self.assertTrue(hasattr(poll_worker, "RunOnceResult"))
 
+    def test_continuous_poll_preconnects_off_the_scheduler_thread(self) -> None:
+        from threading import Event, current_thread
+        from momentum_alpha.poll_worker import run_forever
+
+        started = Event()
+        workers = []
+
+        class Client:
+            def preconnect(self) -> None:
+                workers.append(current_thread())
+                started.set()
+
+        now = datetime(2026, 4, 21, 1, 0, 56, tzinfo=timezone.utc)
+        with (
+            patch("momentum_alpha.poll_worker_loop.LiveMarketDataCache"),
+            patch("momentum_alpha.poll_worker_loop.LiveAccountStateCache"),
+            patch("momentum_alpha.poll_worker_loop.run_loop") as loop,
+        ):
+            run_forever(
+                symbols=["BTCUSDT"], previous_leader_symbol=None, submit_orders=False,
+                runtime_state_store=None, client_factory=Client, broker_factory=lambda client: object(),
+                now_provider=lambda: now, logger=lambda line: None,
+            )
+            loop.call_args.kwargs["on_prepare"](now)
+            self.assertTrue(started.wait(timeout=2))
+            self.assertIsNot(workers[0], current_thread())
+
     def test_shutdown_signal_handler_only_requests_graceful_stop(self) -> None:
         from threading import Event
 

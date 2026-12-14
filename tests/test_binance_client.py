@@ -14,6 +14,58 @@ if str(SRC) not in sys.path:
 
 
 class BinanceClientTests(unittest.TestCase):
+    @patch("momentum_alpha.binance_client.getproxies", return_value={})
+    @patch("momentum_alpha.binance_client.http.client.HTTPSConnection")
+    def test_preconnect_reuses_tls_without_sending_a_request(self, https, proxies) -> None:
+        from momentum_alpha.binance_client import BinanceRestClient
+
+        logs = []
+        client = BinanceRestClient(api_key="key", api_secret="secret", logger=logs.append)
+        self.addCleanup(client.close)
+        conn = https.return_value
+        conn.getresponse.return_value = Mock(
+            status=200, headers={}, will_close=False, read=Mock(return_value=b"[]"),
+        )
+        client.preconnect()
+        conn.connect.assert_called_once()
+        conn.request.assert_not_called()
+        self.assertEqual(client.fetch_ticker_prices(), [])
+        https.assert_called_once()
+        conn.request.assert_called_once()
+        conn.sock.settimeout.assert_called_with(client.timeout_seconds)
+        self.assertIn("connection_reused=true", logs[-1])
+
+    @patch("momentum_alpha.binance_client.getproxies", return_value={})
+    @patch("momentum_alpha.binance_client.http.client.HTTPSConnection")
+    def test_failed_preconnect_leaves_next_read_available(self, https, proxies) -> None:
+        from momentum_alpha.binance_client import BinanceRestClient
+
+        logs = []
+        client = BinanceRestClient(api_key="key", api_secret="secret", logger=logs.append)
+        self.addCleanup(client.close)
+        conn = https.return_value
+        conn.connect.side_effect = [TimeoutError("timeout"), None]
+        conn.getresponse.return_value = Mock(
+            status=200, headers={}, will_close=False, read=Mock(return_value=b"[]"),
+        )
+        client.preconnect()
+        self.assertIn("event=preconnect-failed", logs[-1])
+        self.assertEqual(client.fetch_ticker_prices(), [])
+        self.assertEqual(https.call_count, 2)
+        conn.request.assert_called_once()
+        self.assertIn("connection_reused=false", logs[-1])
+
+    @patch("momentum_alpha.binance_client.http.client.HTTPSConnection")
+    def test_preconnect_respects_proxies_and_custom_opener(self, https) -> None:
+        from momentum_alpha.binance_client import BinanceRestClient
+
+        with patch("momentum_alpha.binance_client.getproxies", return_value={"https": "proxy"}):
+            BinanceRestClient(api_key="", api_secret="").preconnect()
+        opener = Mock()
+        BinanceRestClient(api_key="", api_secret="", opener=opener).preconnect()
+        opener.assert_not_called()
+        https.assert_not_called()
+
     def test_expired_signed_query_is_signed_again_before_retry(self) -> None:
         from urllib.parse import parse_qs, urlsplit
         from momentum_alpha.binance_client import BinanceRestClient, sign_query

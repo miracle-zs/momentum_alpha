@@ -129,8 +129,9 @@ def rate_limit_backoff_seconds(exc: Exception, *, fallback_seconds: float = 120.
 
 
 class _KeepAliveResponse:
-    def __init__(self, *, status: int, body: bytes, headers) -> None:
+    def __init__(self, *, status: int, body: bytes, headers, connection_reused: bool) -> None:
         self.status = status
+        self.connection_reused = connection_reused
         self.code = status
         self.headers = headers
         self._body = body
@@ -236,17 +237,33 @@ class _KeepAliveHttpOpener:
                 except OSError:
                     pass
 
-    def __call__(self, request: Request, timeout: float = 10.0):
-        parts = urlsplit(request.full_url)
+    @staticmethod
+    def _direct_target(url: str) -> tuple[str, str, int] | None:
+        parts = urlsplit(url)
         scheme = parts.scheme.lower()
         proxies = getproxies()
         if scheme not in {"http", "https"} or scheme in proxies or "all" in proxies:
-            return urlopen(request, timeout=timeout)
-
+            return None
         host = parts.hostname
         if not host:
-            raise URLError(f"missing host in url: {request.full_url}")
+            raise URLError("missing host in url")
         port = parts.port or (443 if scheme == "https" else 80)
+        return scheme, host, port
+
+    def preconnect(self, url: str, *, timeout: float) -> None:
+        key = self._direct_target(url)
+        if key is None:
+            return
+        scheme, host, port = key
+        conn, _ = self._checkout(scheme=scheme, host=host, port=port, timeout=timeout)
+        self._checkin(key=key, conn=conn)
+
+    def __call__(self, request: Request, timeout: float = 10.0):
+        key = self._direct_target(request.full_url)
+        if key is None:
+            return urlopen(request, timeout=timeout)
+        scheme, host, port = key
+        parts = urlsplit(request.full_url)
         target = parts.path or "/"
         if parts.query:
             target = f"{target}?{parts.query}"
@@ -261,7 +278,6 @@ class _KeepAliveHttpOpener:
         if request.data is not None and "content-type" not in header_keys_lower:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
 
-        key = (scheme, host, port)
         # Allow a single silent reconnect if an idle keep-alive socket was
         # closed by the server before an idempotent request completed.
         max_socket_attempts = 2 if method in {"GET", "DELETE", "PUT"} else 1
@@ -314,7 +330,7 @@ class _KeepAliveHttpOpener:
                     hdrs=resp_headers,
                     fp=io.BytesIO(raw_body),
                 )
-            return _KeepAliveResponse(status=status, body=raw_body, headers=resp_headers)
+            return _KeepAliveResponse(status=status, body=raw_body, headers=resp_headers, connection_reused=reused)
         raise URLError("failed to execute HTTP request")
 
 
@@ -353,6 +369,17 @@ class BinanceRestClient:
     def close(self) -> None:
         if self._owned_opener is not None:
             self._owned_opener.close()
+
+    def preconnect(self) -> None:
+        """Open the transport only. Sign and send at the actual tick."""
+        if self._owned_opener is None:
+            return
+        try:
+            self._owned_opener.preconnect(self.base_url, timeout=min(2.0, self.timeout_seconds))
+        except OSError as exc:
+            # The scheduled request can still open its own connection.
+            emit_structured_log(self.logger, service="binance-client", event="preconnect-failed",
+                                level="WARN", error=str(exc))
 
     def _headers(self) -> dict[str, str]:
         return {"X-MBX-APIKEY": self.api_key}
@@ -458,6 +485,7 @@ class BinanceRestClient:
                         retries=attempt,
                         elapsed_ms=elapsed_ms,
                         status_code=getattr(response, "status", getattr(response, "code", None)),
+                        connection_reused=getattr(response, "connection_reused", None),
                     )
                     return payload
             except HTTPError as exc:

@@ -11,6 +11,24 @@ if str(SRC) not in sys.path:
 
 
 class SchedulerTests(unittest.TestCase):
+    def test_prepare_once_before_each_minute_without_early_tick(self) -> None:
+        from momentum_alpha.scheduler import run_loop
+
+        times = iter(datetime(2026, 4, 15, 1, minute, second, tzinfo=timezone.utc)
+                     for minute, second in [(1, 55), (1, 56), (1, 57), (1, 59),
+                                            (2, 0), (2, 57), (2, 58), (3, 0)])
+        prepared = []
+        calls = []
+        run_loop(
+            run_once=calls.append,
+            now_provider=lambda: next(times),
+            sleep_fn=lambda seconds: None,
+            on_prepare=prepared.append,
+            max_ticks=2,
+        )
+        self.assertEqual([(t.minute, t.second) for t in prepared], [(1, 56), (2, 57)])
+        self.assertEqual([(t.minute, t.second) for t in calls], [(2, 0), (3, 0)])
+
     def test_scheduler_aligns_last_sleep_to_minute_boundary(self) -> None:
         from momentum_alpha.scheduler import run_loop
 

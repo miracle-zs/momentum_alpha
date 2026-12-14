@@ -23,9 +23,11 @@ def run_loop(
     stop_requested: Callable[[], bool] | None = None,
     max_delay_seconds: int = 20,
     on_tick: Callable[[datetime, float], None] | None = None,
+    on_prepare: Callable[[datetime], None] | None = None,
     on_missed_tick: Callable[[int, tuple[int, int, int, int, int], tuple[int, int, int, int, int]], None] | None = None,
 ) -> None:
     last_seen_minute: tuple[int, int, int, int, int] | None = None
+    prepared_minute: tuple[int, int, int, int, int] | None = None
     ticks = 0
     while max_ticks is None or ticks < max_ticks:
         if stop_requested is not None and stop_requested():
@@ -60,6 +62,9 @@ def run_loop(
 
         if stop_requested is not None and stop_requested():
             break
+        if on_prepare is not None and 56 <= now.second <= 58 and prepared_minute != minute_key:
+            on_prepare(now)
+            prepared_minute = minute_key
         # Keep the shutdown check at least once per second while waiting.
         # A full second at :59.xxx would carry that offset into the next tick.
         sleep_fn(1 - now.microsecond / 1_000_000 if now.second == 59 else 1)
