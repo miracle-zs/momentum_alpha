@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
+from math import ceil
 from pathlib import Path
+from statistics import median
 
 from momentum_alpha.runtime_schema import _connect
 
@@ -92,8 +95,10 @@ def summarize_audit_events(
 ) -> dict:
     cutoff = now.astimezone(timezone.utc) - timedelta(minutes=since_minutes)
     if not path.exists():
-        return {"total_events": 0, "counts": {}, "recent_events": []}
+        return {"total_events": 0, "counts": {}, "recent_events": [], "latency": {}, "failed_stages": {}}
 
+    samples: dict[str, list[float]] = defaultdict(list)
+    failures: Counter[str] = Counter()
     with _connect(path) as connection:
         count_rows = connection.execute(
             """
@@ -115,7 +120,34 @@ def summarize_audit_events(
             """,
             (cutoff.isoformat(), max(limit, 0)),
         ).fetchall()
+        for event_type, raw in connection.execute(
+            """
+            SELECT event_type, payload_json FROM audit_events
+            WHERE event_type IN ('poll_tick', 'poll_error') AND timestamp >= ?
+            """,
+            (cutoff.isoformat(),),
+        ):
+            payload = _json_loads(raw)
+            if "stage_ms" not in payload:  # Historical records predate timing.
+                continue
+            if event_type == "poll_error":
+                failures[payload["failed_stage"]] += 1
+                continue
+            samples["total"].append(payload["elapsed_ms"])
+            samples["start_delay"].append(payload["start_delay_ms"])
+            samples["minute_to_finish"].append(payload["start_delay_ms"] + payload["elapsed_ms"])
+            for stage, ms in payload["stage_ms"].items():
+                samples[stage].append(ms)
 
+    latency = {}
+    for stage, values in samples.items():
+        values.sort()
+        latency[stage] = {
+            "samples": len(values),
+            "median_ms": median(values),
+            "p95_ms": values[ceil(0.95 * len(values)) - 1],
+            "max_ms": values[-1],
+        }
     counts = {event_type: count for event_type, count in count_rows}
     recent_events = [
         {
@@ -132,4 +164,6 @@ def summarize_audit_events(
         "total_events": sum(counts.values()),
         "counts": counts,
         "recent_events": recent_events,
+        "latency": latency,
+        "failed_stages": dict(failures),
     }

@@ -51,6 +51,13 @@ def audit_report_command(
     print(f"total_events={summary['total_events']}")
     for event_type, count in summary["counts"].items():
         print(f"{event_type}={count}")
+    for stage, stats in summary["latency"].items():
+        print(
+            f"stage={stage} samples={stats['samples']} median_ms={stats['median_ms']:.3f} "
+            f"p95_ms={stats['p95_ms']:.3f} max_ms={stats['max_ms']:.3f}"
+        )
+    for stage, count in summary["failed_stages"].items():
+        print(f"failed_stage={stage} count={count}")
     for event in summary["recent_events"]:
         print(f"recent timestamp={event['timestamp']} event_type={event['event_type']} payload={event['payload']}")
     return 0

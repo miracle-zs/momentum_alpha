@@ -13,6 +13,65 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 
 class PollWorkerTests(unittest.TestCase):
+    def test_poll_timing_partitions_elapsed_time_and_accumulates_repeated_stages(self) -> None:
+        from momentum_alpha.telemetry import PollTiming
+
+        with patch("momentum_alpha.telemetry.perf_counter_ns", side_effect=[
+            0, 1_000_000, 5_000_000, 11_000_000, 13_000_000,
+        ]):
+            timing = PollTiming()
+            timing.switch("risk")
+            timing.switch("replace_stops")
+            timing.switch("risk")
+            metrics = timing.metrics()
+        self.assertEqual(metrics["elapsed_ms"], 13)
+        self.assertEqual(metrics["stage_ms"], {"setup": 1, "risk": 6, "replace_stops": 6})
+
+    def test_poll_timing_persisted_on_failure_and_next_success(self) -> None:
+        from momentum_alpha.audit import AuditRecorder
+        from momentum_alpha.poll_worker import run_forever
+        from momentum_alpha.runtime_store import fetch_recent_audit_events
+
+        now = datetime(2026, 4, 21, 1, 1, 0, 1500, tzinfo=timezone.utc)
+        times = iter([now, now, now, now + timedelta(minutes=1)])
+        logs: list[str] = []
+
+        class Client:
+            supports_concurrent_requests = True
+            attempts = 0
+
+            def fetch_exchange_info(self):
+                return exchange_info
+
+            def fetch_ticker_prices(self):
+                self.attempts += 1
+                if self.attempts == 1:
+                    raise TimeoutError("ticker timeout")
+                return []
+
+            def fetch_klines(self, **kwargs):
+                return []
+
+        exchange_info = self._exchange_info()
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "runtime.db"
+            run_forever(
+                symbols=["BTCUSDT"], previous_leader_symbol=None, submit_orders=False,
+                runtime_state_store=None, client_factory=Client, broker_factory=lambda client: object(),
+                now_provider=lambda: next(times), sleep_fn=lambda seconds: None, max_ticks=2,
+                logger=logs.append, audit_recorder=AuditRecorder(runtime_db_path=db, source="poll"),
+            )
+            events = {row["event_type"]: row["payload"] for row in fetch_recent_audit_events(path=db)}
+        self.assertEqual(events["poll_error"]["failed_stage"], "account_and_tickers")
+        self.assertEqual(events["poll_error"]["message"], "ticker timeout")
+        self.assertNotIn("decision", events["poll_error"]["stage_ms"])
+        tick = events["poll_tick"]
+        self.assertEqual(tick["start_delay_ms"], 1.5)
+        self.assertAlmostEqual(sum(tick["stage_ms"].values()), tick["elapsed_ms"], delta=0.01)
+        self.assertTrue({"account_and_tickers", "market", "decision", "risk", "audit"} <= tick["stage_ms"].keys())
+        self.assertNotIn("submit_orders", tick["stage_ms"])
+        self.assertEqual(sum("event=tick-timing " in line for line in logs), 1)
+
     @staticmethod
     def _exchange_info() -> dict:
         return {
@@ -657,11 +716,13 @@ class PollWorkerTests(unittest.TestCase):
         )
 
     def test_rejected_first_base_submission_releases_daily_opportunity(self) -> None:
+        from momentum_alpha.telemetry import PollTiming
         from momentum_alpha.poll_worker_core_live import run_once_live
         from momentum_alpha.runtime_store import RuntimeStateStore
         from momentum_alpha.strategy_state_codec import StoredStrategyState
 
-        now = datetime(2026, 6, 12, 2, 5, tzinfo=timezone.utc)
+        # 11:05 Beijing time is outside the morning entry block.
+        now = datetime(2026, 6, 12, 3, 5, tzinfo=timezone.utc)
 
         class Client:
             def fetch_exchange_info(self):
@@ -677,12 +738,14 @@ class PollWorkerTests(unittest.TestCase):
             last_entry_order_failures = []
 
             def submit_execution_plan(self, plan):
+                self_test.assertEqual([order["symbol"] for order in plan.entry_orders], ["ETHUSDT"])
                 self.last_entry_order_failures = [
                     {"symbol": "ETHUSDT", "status": "SUBMIT_FAILED", "retryable": False}
                 ]
                 return []
 
         self_test = self
+        timing = PollTiming()
         with TemporaryDirectory() as tmpdir:
             store = RuntimeStateStore(path=Path(tmpdir) / "runtime.db")
             store.save(
@@ -715,9 +778,11 @@ class PollWorkerTests(unittest.TestCase):
                     restore_positions=True,
                     execute_stop_replacements=True,
                     runtime_state_store=store,
+                    timing=timing,
                 )
             loaded = store.load()
 
+        self.assertIn("submit_orders", timing.metrics()["stage_ms"])
         self.assertEqual(loaded.daily_base_signal_times, {})
         self.assertEqual(loaded.daily_base_signal_counts, {})
 

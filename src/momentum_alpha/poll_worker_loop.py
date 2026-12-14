@@ -17,7 +17,7 @@ from momentum_alpha.runtime_store import RuntimeStateStore
 from momentum_alpha.strategy_state_codec import StoredStrategyState
 from momentum_alpha.scheduler import run_loop
 from momentum_alpha.structured_log import emit_structured_log
-from momentum_alpha.telemetry import _record_position_snapshot
+from momentum_alpha.telemetry import PollTiming, _record_position_snapshot
 from momentum_alpha.trace_ids import build_intent_id_from_client_order_id
 
 from .poll_worker_core import run_once_live
@@ -108,6 +108,7 @@ def run_forever(
     rate_limited_until = None
     last_add_on_hour: int | None = None
     last_auto_symbol_refresh_at = None
+    timing: PollTiming
 
     def _log(event: str, *, level: str = "INFO", **fields) -> None:
         emit_structured_log(logger, service="poll", event=event, level=level, **fields)
@@ -166,9 +167,11 @@ def run_forever(
         ).start()
 
     def _run_once(now):
+        nonlocal timing
         nonlocal rate_limited_until, last_add_on_hour
         nonlocal last_auto_symbol_refresh_at
         nonlocal resolved_symbols, previous_leader_symbol
+        timing = PollTiming()
         if rate_limited_until is not None and now < rate_limited_until:
             _log("rate-limit-backoff", level="WARN", until=rate_limited_until)
             return
@@ -207,7 +210,9 @@ def run_forever(
                 last_add_on_hour=last_add_on_hour,
                 logger=logger,
                 strategy_config=strategy_config,
+                timing=timing,
             )
+            timing.switch("finalize")
             new_hour = result.runtime_result.decision.new_last_add_on_hour
             if new_hour is not None and new_hour != last_add_on_hour and not _has_retryable_add_on_entry_failure(result):
                 last_add_on_hour = new_hour
@@ -235,11 +240,16 @@ def run_forever(
                     seconds=rate_limit_backoff_seconds(exc, fallback_seconds=120),
                 )
             raise
+        metrics = timing.metrics()
+        start_delay_ms = now.second * 1000 + now.microsecond / 1000
+        _log("tick-timing", now=now, start_delay_ms=start_delay_ms, **metrics)
         if audit_recorder is not None:
             audit_recorder.record(
                 event_type="poll_tick",
                 now=now,
                 payload={
+                    **metrics,
+                    "start_delay_ms": start_delay_ms,
                     "symbol_count": len(resolved_symbols),
                     "rate_limited_until": rate_limited_until,
                     "sqlite_lock_stats": get_sqlite_lock_stats(),
@@ -247,12 +257,13 @@ def run_forever(
             )
 
     def _handle_error(exc, now):
-        _log("error", level="ERROR", now=now, error=str(exc))
+        metrics = timing.metrics()
+        _log("error", level="ERROR", now=now, error=str(exc), failed_stage=timing.stage, **metrics)
         if audit_recorder is not None:
             audit_recorder.record(
                 event_type="poll_error",
                 now=now,
-                payload={"message": str(exc)},
+                payload={"message": str(exc), "failed_stage": timing.stage, **metrics},
             )
 
     def _handle_missed_tick(gap_count, previous_minute, current_minute):

@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 import heapq
+from time import perf_counter_ns
+from typing import TypedDict
 
 from momentum_alpha.audit import AuditRecorder
 from momentum_alpha.runtime_store import (
@@ -13,6 +15,38 @@ from momentum_alpha.runtime_store import (
 )
 from momentum_alpha.structured_log import emit_structured_log
 from momentum_alpha.trace_ids import build_intent_id_from_client_order_id
+
+
+class PollMetrics(TypedDict):
+    elapsed_ms: float
+    stage_ms: dict[str, float]
+
+
+class PollTiming:
+    """Measure consecutive wall-clock intervals on the polling thread."""
+
+    def __init__(self) -> None:
+        self.stage = "setup"
+        self._start = self._last = perf_counter_ns()
+        self._durations: dict[str, int] = {}
+
+    def switch(self, stage: str) -> float:
+        """Start the next stage and return the previous interval in milliseconds."""
+        now = perf_counter_ns()
+        elapsed = now - self._last
+        self._durations[self.stage] = self._durations.get(self.stage, 0) + elapsed
+        self._last = now
+        self.stage = stage
+        return round(elapsed / 1_000_000, 3)
+
+    def metrics(self) -> PollMetrics:
+        now = perf_counter_ns()
+        durations = self._durations.copy()
+        durations[self.stage] = durations.get(self.stage, 0) + (now - self._last)
+        return {
+            "elapsed_ms": round((now - self._start) / 1_000_000, 3),
+            "stage_ms": {stage: round(ns / 1_000_000, 3) for stage, ns in durations.items()},
+        }
 
 
 def _record_telemetry_error(

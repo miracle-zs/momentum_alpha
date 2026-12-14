@@ -5,7 +5,6 @@ from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
-from time import perf_counter
 
 from momentum_alpha.audit import AuditRecorder
 from momentum_alpha.broker import BinanceBroker
@@ -32,6 +31,7 @@ from momentum_alpha.runtime_sync_state import RuntimeSyncStateStore
 from momentum_alpha.strategy_state_codec import StoredStrategyState
 from momentum_alpha.structured_log import emit_structured_log
 from momentum_alpha.telemetry import (
+    PollTiming,
     _build_market_context_payloads,
     _build_snapshot_market_context_payload,
     _record_account_snapshot,
@@ -247,7 +247,10 @@ def run_once_live(
     last_add_on_hour: int | None = None,
     logger: object | None = None,
     strategy_config: StrategyConfig | None = None,
+    timing: PollTiming | None = None,
 ) -> RunOnceResult:
+    if timing is None:
+        timing = PollTiming()
     if submit_orders and not restore_positions:
         raise ValueError("live order submission requires restore_positions=True")
     if submit_orders and not execute_stop_replacements:
@@ -313,7 +316,7 @@ def run_once_live(
         and callable(getattr(client, "fetch_ticker_prices", None))
         and market_data_cache.fresh_stream_prices(symbols=symbols, now=now) is None
     )
-    read_started = perf_counter()
+    timing.switch("account_and_tickers" if parallel_tickers else "account")
     with (ThreadPoolExecutor(max_workers=1) if parallel_tickers else nullcontext()) as pool:
         ticker_read = pool.submit(client.fetch_ticker_prices) if pool is not None else None
         account_snapshot = account_state_cache.snapshot(
@@ -323,12 +326,13 @@ def run_once_live(
             submit_orders=submit_orders,
         )
         prefetched_tickers = ticker_read.result() if ticker_read is not None else None
+    read_ms = timing.switch("restore")
     if parallel_tickers and logger is not None:
         emit_structured_log(
             logger,
             service="poll",
             event="parallel-account-tickers",
-            elapsed_ms=round((perf_counter() - read_started) * 1000, 3),
+            elapsed_ms=read_ms,
         )
     current_day = now.astimezone(timezone.utc).date()
     stored_daily_base_signal_times = {}
@@ -390,6 +394,7 @@ def run_once_live(
                 now=now,
             )
 
+    timing.switch("market")
     resolved_symbols = (
         market_data_cache.resolve_symbols(symbols=symbols, client=client)
         if market_data_cache is not None
@@ -415,6 +420,7 @@ def run_once_live(
             symbols=missing_held_symbols,
         )
 
+    timing.switch("decision")
     result = run_once(
         snapshots=snapshots,
         now=now,
@@ -430,6 +436,7 @@ def run_once_live(
         last_add_on_hour=last_add_on_hour,
         strategy_config=strategy_config,
     )
+    timing.switch("risk")
     # The broker is reused across ticks, so a previous rate-limit marker must
     # not suppress this tick before its own REST calls have started.
     if hasattr(broker, "last_rate_limit_error"):
@@ -512,6 +519,7 @@ def run_once_live(
         if execute_stop_replacements and stop_replacements:
             _remember_dirty((symbol for symbol, _ in stop_replacements), "local_stop_replacement")
             priority_request = _begin_live_order_priority("stop_replacement")
+            timing.switch("replace_stops")
             try:
                 try:
                     stop_replacement_responses = broker.replace_stop_orders(
@@ -553,6 +561,7 @@ def run_once_live(
                     else:
                         print(f"stop replacement failed: {exc}")
             finally:
+                timing.switch("risk")
                 _end_live_order_priority(priority_request)
     if restore_positions and execute_stop_replacements and (
         initial_uncovered_stop_symbols or stop_replacements
@@ -596,8 +605,11 @@ def run_once_live(
                 "local_order_submit",
             )
             priority_request = _begin_live_order_priority("order_submission")
+            if result.execution_plan.entry_orders or result.execution_plan.stop_orders:
+                timing.switch("submit_orders")
             try:
                 broker_responses = broker.submit_execution_plan(result.execution_plan)
+                timing.switch("post_trade")
             finally:
                 _end_live_order_priority(priority_request)
             entry_order_failures = list(getattr(broker, "last_entry_order_failures", []) or [])
@@ -627,6 +639,7 @@ def run_once_live(
             previous_leader_symbol=previous_leader_symbol,
         )
         if stop_order_failures and rate_limit_error is None:
+            timing.switch("repair_stops")
             priority_request = _begin_live_order_priority("failed_stop_coverage_repair")
             try:
                 failed_symbols = {
@@ -669,6 +682,7 @@ def run_once_live(
                     )
             finally:
                 _end_live_order_priority(priority_request)
+            timing.switch("post_trade")
     result = replace(result, rate_limit_error=rate_limit_error)
     if restore_positions:
         needs_stop_verification = bool(
@@ -724,6 +738,7 @@ def run_once_live(
             error=stop_protection_check_error,
         )
     if runtime_state_store is not None:
+        timing.switch("save_state")
         stored_state = runtime_state_store.load()
         merged_positions = {}
         for symbol, candidate_position in result.runtime_result.next_state.positions.items():
@@ -757,6 +772,7 @@ def run_once_live(
             now=now,
         )
     if audit_recorder is not None:
+        timing.switch("audit")
         skipped_base_symbols = [
             item.symbol
             for item in result.runtime_result.decision.skipped_base_entries

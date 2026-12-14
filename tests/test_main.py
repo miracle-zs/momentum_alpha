@@ -1834,6 +1834,32 @@ class MainTests(unittest.TestCase):
             self.assertIn("total_events=1", out.getvalue())
             self.assertIn("tick_result=1", out.getvalue())
 
+    def test_audit_report_timing_uses_window_not_recent_limit(self) -> None:
+        from momentum_alpha.audit import AuditRecorder
+        from momentum_alpha.main import cli_main
+
+        now = datetime(2026, 4, 15, 14, 30, tzinfo=timezone.utc)
+        with TemporaryDirectory() as tmpdir:
+            db = Path(tmpdir) / "runtime.db"
+            recorder = AuditRecorder(runtime_db_path=db, source="poll")
+            recorder.record(event_type="poll_tick", now=now, payload={"symbol_count": 520})
+            for ms in range(1, 21):
+                recorder.record(event_type="poll_tick", now=now, payload={
+                    "elapsed_ms": ms, "start_delay_ms": 0.1, "stage_ms": {"decision": ms},
+                })
+            recorder.record(event_type="poll_error", now=now, payload={
+                "elapsed_ms": 800, "failed_stage": "market", "stage_ms": {"market": 800},
+            })
+            out = StringIO()
+            with redirect_stdout(out):
+                cli_main(argv=["audit-report", "--runtime-db-file", str(db), "--limit", "0"],
+                         now_provider=lambda: now)
+        self.assertIn("stage=total samples=20 median_ms=10.500 p95_ms=19.000 max_ms=20.000", out.getvalue())
+        self.assertIn("stage=decision samples=20", out.getvalue())
+        self.assertIn("stage=minute_to_finish samples=20 median_ms=10.600", out.getvalue())
+        self.assertIn("failed_stage=market count=1", out.getvalue())
+        self.assertNotIn("recent timestamp=", out.getvalue())
+
     def test_cli_main_supports_daily_review_report_command(self) -> None:
         from momentum_alpha.main import cli_main
 
@@ -5233,6 +5259,7 @@ class MainTests(unittest.TestCase):
 
     def test_run_once_live_executes_hourly_stop_replacement_before_add_on_orders(self) -> None:
         from momentum_alpha.main import run_once_live
+        from momentum_alpha.telemetry import PollTiming
 
         class FakeClient:
             def fetch_exchange_info(self):
@@ -5292,10 +5319,12 @@ class MainTests(unittest.TestCase):
                 self.replacements.append(replacements)
                 return [{"status": "NEW", "type": "STOP_MARKET"}]
 
+        timing = PollTiming()
         broker = FakeBroker()
         result = run_once_live(
             symbols=["BTCUSDT"],
             now=datetime(2026, 4, 15, 2, 0, tzinfo=timezone.utc),
+            timing=timing,
             previous_leader_symbol="BTCUSDT",
             client=FakeClient(),
             broker=broker,
@@ -5307,6 +5336,7 @@ class MainTests(unittest.TestCase):
 
         self.assertEqual(result.stop_replacements, [("BTCUSDT", Decimal("61000"))])
         self.assertEqual(broker.call_order, ["replace", "submit"])
+        self.assertTrue({"risk", "replace_stops", "submit_orders"} <= timing.metrics()["stage_ms"].keys())
         self.assertEqual(broker.replacements[0], [("BTCUSDT", "0.010", "61000")])
         self.assertEqual(len(broker.submitted_plans[0].entry_orders), 1)
         self.assertEqual(len(broker.submitted_plans[0].stop_orders), 1)
