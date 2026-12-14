@@ -14,6 +14,62 @@ if str(SRC) not in sys.path:
 
 
 class MarketDataTests(unittest.TestCase):
+    def test_live_decision_matches_full_market_with_ties_and_held_symbols(self) -> None:
+        from types import SimpleNamespace
+        from momentum_alpha.binance_filters import SymbolFilters
+        from momentum_alpha.exchange_info import ExchangeSymbol
+        from momentum_alpha.market_data import LiveMarketDataCache, build_live_snapshots
+        from momentum_alpha.market_data_snapshots import build_live_market
+        from momentum_alpha.market_data_windows import _previous_closed_hour_window_ms
+        from momentum_alpha.models import Position, PositionLeg, StrategyState
+        from momentum_alpha.runtime import build_runtime, process_runtime_tick
+        from momentum_alpha.telemetry import build_market_context_payloads
+
+        now = datetime(2026, 4, 21, 3, 0, tzinfo=timezone.utc)
+        cache = LiveMarketDataCache()
+        tickers = [
+            {"symbol": s, "price": p}
+            for s, p in [("Z", "110"), ("A", "110"), ("C", "107"), ("HELD", "102")]
+        ]
+        cache.daily_open_day = now.date()
+        cache.daily_open_prices = {t["symbol"]: Decimal("100") for t in tickers}
+        cache.previous_hour_window = _previous_closed_hour_window_ms(now=now)
+        cache.previous_hour_lows = dict.fromkeys(cache.daily_open_prices, (True, Decimal("99")))
+        params = dict(
+            symbols=["Z", "A", "C", "A"], held_symbols={"HELD"},
+            client=SimpleNamespace(fetch_ticker_prices=lambda: tickers), now=now,
+            market_data_cache=cache,
+        )
+        snapshots, candidates = build_live_market(**params)
+        self.assertEqual([s["symbol"] for s in snapshots], ["Z", "A", "C", "HELD"])
+        self.assertEqual([s["symbol"] for s in candidates], ["A", "HELD"])
+        self.assertEqual(snapshots, build_live_snapshots(**params))
+        payloads, gap = build_market_context_payloads(snapshots=snapshots, top_n=2, include_symbols={"HELD"})
+        self.assertEqual(list(payloads), ["Z", "A", "HELD"])
+        self.assertEqual(gap, Decimal("0"))
+        held = Position(
+            symbol="HELD", stop_price=Decimal("90"),
+            legs=(PositionLeg(
+                symbol="HELD", quantity=Decimal("1"), entry_price=Decimal("95"),
+                stop_price=Decimal("90"), opened_at=now.replace(hour=1), leg_type="base",
+            ),),
+        )
+        state = StrategyState(current_day=now.date(), previous_leader_symbol="Z", positions={"HELD": held})
+        filters = SymbolFilters(step_size=Decimal("0.01"), min_qty=Decimal("0.01"), tick_size=Decimal("0.01"))
+        exchange = {s: ExchangeSymbol(s, "TRADING", filters, Decimal("5")) for s in cache.daily_open_prices}
+        full, reduced = [
+            process_runtime_tick(
+                runtime=build_runtime(snapshots=items).with_exchange_symbols(exchange),
+                state=state, now=now, last_add_on_hour=2,
+            )
+            for items in (snapshots, candidates)
+        ]
+        self.assertEqual(full.decision.new_previous_leader_symbol, "A")
+        self.assertEqual(full.decision.updated_stop_prices, {"HELD": Decimal("99")})
+        self.assertTrue(full.execution_plan.entry_orders)
+        self.assertTrue(full.execution_plan.stop_orders)
+        self.assertEqual(full, reduced)
+
     def test_mini_ticker_uses_market_route_on_both_networks(self) -> None:
         from threading import Event
         from momentum_alpha.market_data_ticker_stream import MiniTickerStream

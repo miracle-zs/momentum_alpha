@@ -13,7 +13,9 @@ from momentum_alpha.live_account_state import (
     LiveAccountStateCache,
     is_position_mode_error,
 )
-from momentum_alpha.market_data import LiveMarketDataCache, _build_live_snapshots, _resolve_symbols
+from momentum_alpha.exchange_info import parse_exchange_info
+from momentum_alpha.market_data import LiveMarketDataCache, _resolve_symbols
+from momentum_alpha.market_data_snapshots import build_live_market
 from momentum_alpha.models import Position, StrategyState
 from momentum_alpha.orders import is_strategy_client_order_id
 from momentum_alpha.reconciliation import (
@@ -25,6 +27,7 @@ from momentum_alpha.reconciliation import (
     merge_position_history,
     restore_state,
 )
+from momentum_alpha.runtime import process_runtime_tick
 from momentum_alpha.runtime_schema import runtime_write_session
 from momentum_alpha.runtime_store import RuntimeStateStore
 from momentum_alpha.runtime_sync_state import RuntimeSyncStateStore
@@ -41,7 +44,7 @@ from momentum_alpha.telemetry import (
 )
 from momentum_alpha.trace_ids import build_decision_id, build_intent_id_from_client_order_id, build_order_intent_id
 
-from .poll_worker_core_execution import RunOnceResult, build_runtime_from_snapshots, run_once
+from .poll_worker_core_execution import RunOnceResult, build_runtime_from_snapshots
 from .poll_worker_core_state import _save_strategy_state
 
 
@@ -401,7 +404,7 @@ def run_once_live(
         else _resolve_symbols(symbols=symbols, client=client)
     )
     held_symbols = set(initial_state.positions)
-    snapshots = _build_live_snapshots(
+    snapshots, candidates = build_live_market(
         symbols=resolved_symbols,
         held_symbols=held_symbols,
         client=client,
@@ -409,7 +412,7 @@ def run_once_live(
         market_data_cache=market_data_cache,
         prefetched_tickers=prefetched_tickers,
     )
-    snapshot_symbols = {snapshot["symbol"] for snapshot in snapshots}
+    snapshot_symbols = {snapshot["symbol"] for snapshot in candidates}
     missing_held_symbols = sorted(held_symbols - snapshot_symbols)
     if missing_held_symbols and logger is not None:
         emit_structured_log(
@@ -421,20 +424,23 @@ def run_once_live(
         )
 
     timing.switch("decision")
-    result = run_once(
-        snapshots=snapshots,
-        now=now,
-        previous_leader_symbol=previous_leader_symbol,
-        client=client,
-        broker=broker,
-        submit_orders=False,
-        initial_state=initial_state,
-        exchange_symbols=(
-            market_data_cache.exchange_symbol_map(client=client) if market_data_cache is not None else None
+    # Only the global leader can open a base position. Hourly actions and
+    # stop reconciliation also need every held symbol, even outside the universe.
+    runtime = build_runtime_from_snapshots(snapshots=candidates, config=strategy_config).with_exchange_symbols(
+        market_data_cache.exchange_symbol_map(client=client)
+        if market_data_cache is not None
+        else parse_exchange_info(client.fetch_exchange_info())
+    )
+    result = RunOnceResult(
+        runtime_result=process_runtime_tick(
+            runtime=runtime,
+            state=initial_state,
+            now=now,
+            position_side=position_side,
+            last_add_on_hour=last_add_on_hour,
         ),
-        position_side=position_side,
-        last_add_on_hour=last_add_on_hour,
-        strategy_config=strategy_config,
+        broker_responses=[],
+        stop_replacements=[],
     )
     timing.switch("risk")
     # The broker is reused across ticks, so a previous rate-limit marker must
@@ -470,18 +476,7 @@ def run_once_live(
                         error=str(exc),
                     )
 
-    market_symbols_needed = {
-        *initial_state.positions,
-        *(order.get("symbol") for order in result.execution_plan.stop_orders if order.get("symbol")),
-    }
-    runtime_market = (
-        build_runtime_from_snapshots(
-            snapshots=[s for s in snapshots if s["symbol"] in market_symbols_needed],
-            config=strategy_config,
-        ).market
-        if market_symbols_needed
-        else {}
-    )
+    runtime_market = runtime.market
     if restore_positions and initial_state is not None:
         initial_uncovered_stop_symbols = find_uncovered_stop_symbols(
             state=initial_state,

@@ -15,6 +15,23 @@ def _build_live_snapshots(
     market_data_cache: LiveMarketDataCache | None = None,
     prefetched_tickers: list[dict] | None = None,
 ) -> list[dict]:
+    snapshots, _ = build_live_market(
+        symbols=symbols, held_symbols=held_symbols, client=client, now=now,
+        market_data_cache=market_data_cache, prefetched_tickers=prefetched_tickers,
+    )
+    return snapshots
+
+
+def build_live_market(
+    *,
+    symbols: list[str],
+    held_symbols: set[str],
+    client,
+    now: datetime,
+    market_data_cache: LiveMarketDataCache | None = None,
+    prefetched_tickers: list[dict] | None = None,
+) -> tuple[list[dict], list[dict]]:
+    """Return all quotes in input order and the subset used for trading."""
     cache = market_data_cache or LiveMarketDataCache()
     tracked_symbols = list(dict.fromkeys([*symbols, *sorted(held_symbols)]))
     latest_prices = cache.latest_prices(
@@ -48,7 +65,7 @@ def _build_live_snapshots(
         prices.append((symbol, daily_open_price, latest_price))
 
     if not prices:
-        return []
+        return [], []
 
     symbols_requiring_hour_data = set(held_symbols)
     if leader_symbol is not None:
@@ -65,18 +82,20 @@ def _build_live_snapshots(
     cache.ensure_current_hour_lows(symbols=current_hour_symbols, client=client, now=now)
 
     snapshots: list[dict] = []
+    candidates: list[dict] = []
     for symbol, daily_open_price, latest_price in prices:
         has_previous_hour_candle, previous_hour_low = cache.previous_hour_lows.get(symbol, missing_low)
         current_hour_low = cache.current_hour_lows.get(symbol, previous_hour_low)
-        snapshots.append(
-            {
-                "symbol": symbol,
-                "daily_open_price": daily_open_price,
-                "latest_price": latest_price,
-                "tradable": True,
-                "previous_hour_low": previous_hour_low,
-                "has_previous_hour_candle": has_previous_hour_candle,
-                "current_hour_low": current_hour_low,
-            }
-        )
-    return snapshots
+        snapshot = {
+            "symbol": symbol,
+            "daily_open_price": daily_open_price,
+            "latest_price": latest_price,
+            "tradable": True,
+            "previous_hour_low": previous_hour_low,
+            "has_previous_hour_candle": has_previous_hour_candle,
+            "current_hour_low": current_hour_low,
+        }
+        snapshots.append(snapshot)
+        if symbol in symbols_requiring_hour_data:
+            candidates.append(snapshot)
+    return snapshots, candidates
