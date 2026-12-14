@@ -15,6 +15,23 @@ if str(SRC) not in sys.path:
 
 
 class TelemetryTests(unittest.TestCase):
+    def test_market_context_top_n_preserves_ties_and_extra_positions(self) -> None:
+        from momentum_alpha.telemetry import build_market_context_payloads
+
+        snapshots = [
+            {"symbol": symbol, "daily_open_price": Decimal("100"), "latest_price": Decimal(price),
+             "previous_hour_low": Decimal("90")}
+            for symbol, price in [("Z", 105), ("A", 105), ("B", 104), ("C", 101), ("D", 103)]
+        ]
+        full, gap = build_market_context_payloads(snapshots=snapshots)
+        selected, selected_gap = build_market_context_payloads(
+            snapshots=snapshots, top_n=1, include_symbols={"Z", "C", "D"},
+        )
+        self.assertEqual(gap, Decimal("0"))
+        self.assertEqual(selected_gap, gap)
+        self.assertEqual(list(selected), ["Z", "D", "C"])
+        self.assertEqual(selected, {s: full[s] for s in selected})
+
     def test_emit_structured_log_formats_key_value_pairs(self) -> None:
         from momentum_alpha.structured_log import emit_structured_log
 

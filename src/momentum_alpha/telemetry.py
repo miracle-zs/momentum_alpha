@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 import heapq
+from operator import itemgetter
 from time import perf_counter_ns
 from typing import TypedDict
 
@@ -234,66 +235,43 @@ def _build_market_context_payloads(
     top_n: int | None = None,
     include_symbols: set[str] | None = None,
 ) -> tuple[dict[str, dict], Decimal | None]:
-    scored = [
-        {
-            "symbol": snapshot["symbol"],
-            "daily_change_pct": (snapshot["latest_price"] - snapshot["daily_open_price"]) / snapshot["daily_open_price"],
-            "latest_price": snapshot["latest_price"],
-            "daily_open_price": snapshot["daily_open_price"],
-            "previous_hour_low": snapshot["previous_hour_low"],
-            "current_hour_low": snapshot.get("current_hour_low", snapshot["previous_hour_low"]),
-            "tradable": snapshot.get("tradable"),
-            "has_previous_hour_candle": snapshot.get("has_previous_hour_candle"),
-        }
-        for snapshot in snapshots
-        if snapshot.get("daily_open_price") not in (None, Decimal("0"))
-    ]
+    # Rank references first. Only selected contracts need a full audit payload.
+    scored: list[tuple[Decimal, dict]] = []
+    for snapshot in snapshots:
+        opening = snapshot.get("daily_open_price")
+        if opening is not None and opening != 0:
+            scored.append(((snapshot["latest_price"] - opening) / opening, snapshot))
     if not scored:
         return {}, None
 
-    if top_n is not None:
-        k = max(top_n, 2)
-        top_items = heapq.nlargest(k, scored, key=lambda item: item["daily_change_pct"])
-        selected_items = list(top_items[:top_n])
-        if include_symbols:
-            selected_symbols = {item["symbol"] for item in selected_items}
-            extras = [
-                item
-                for item in scored
-                if item["symbol"] in include_symbols and item["symbol"] not in selected_symbols
-            ]
-            if len(extras) > 1:
-                extras.sort(key=lambda item: item["daily_change_pct"], reverse=True)
-            selected_items.extend(extras)
-        leader_symbol = top_items[0]["symbol"]
-        leader_gap_pct = (
-            top_items[0]["daily_change_pct"] - top_items[1]["daily_change_pct"]
-            if len(top_items) >= 2
-            else None
-        )
-    else:
-        scored.sort(key=lambda item: item["daily_change_pct"], reverse=True)
-        selected_items = scored
-        leader_symbol = scored[0]["symbol"]
-        leader_gap_pct = (
-            scored[0]["daily_change_pct"] - scored[1]["daily_change_pct"]
-            if len(scored) >= 2
-            else None
-        )
+    by_change = itemgetter(0)
+    ranked = (
+        sorted(scored, key=by_change, reverse=True)
+        if top_n is None
+        else heapq.nlargest(max(top_n, 2), scored, key=by_change)
+    )
+    leader_symbol = ranked[0][1]["symbol"]
+    leader_gap_pct = ranked[0][0] - ranked[1][0] if len(ranked) >= 2 else None
+    selected_items = ranked[:top_n]
+    if top_n is not None and include_symbols:
+        remaining = include_symbols.difference(item["symbol"] for _, item in selected_items)
+        if remaining:
+            extras = (pair for pair in scored if pair[1]["symbol"] in remaining)
+            selected_items.extend(sorted(extras, key=by_change, reverse=True))
 
     payloads: dict[str, dict] = {}
-    for item in selected_items:
+    for change_pct, item in selected_items:
         exchange_symbol = None if exchange_symbols is None else exchange_symbols.get(item["symbol"])
         symbol_filters = getattr(exchange_symbol, "filters", None)
         payload = {
             "latest_price": str(item["latest_price"]),
             "daily_open_price": str(item["daily_open_price"]),
-            "daily_change_pct": str(item["daily_change_pct"]),
+            "daily_change_pct": str(change_pct),
             "previous_hour_low": str(item["previous_hour_low"]),
-            "current_hour_low": str(item["current_hour_low"]),
+            "current_hour_low": str(item.get("current_hour_low", item["previous_hour_low"])),
             "symbol": item["symbol"],
-            "tradable": item["tradable"],
-            "has_previous_hour_candle": item["has_previous_hour_candle"],
+            "tradable": item.get("tradable"),
+            "has_previous_hour_candle": item.get("has_previous_hour_candle"),
             "leader_gap_pct": str(leader_gap_pct) if item["symbol"] == leader_symbol and leader_gap_pct is not None else None,
             "step_size": str(symbol_filters.step_size) if symbol_filters is not None else None,
             "min_qty": str(symbol_filters.min_qty) if symbol_filters is not None else None,

@@ -12,6 +12,21 @@ if str(SRC) not in sys.path:
 
 
 class RuntimeSchemaTests(unittest.TestCase):
+    def test_audit_session_rolls_back_all_nested_writes(self) -> None:
+        from datetime import datetime, timezone
+        from momentum_alpha.runtime_schema import _connect, runtime_write_session
+        from momentum_alpha.runtime_writes_events_audit import insert_audit_event
+
+        with TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir).resolve() / "runtime.db"
+            with self.assertRaisesRegex(RuntimeError, "abort batch"):
+                with runtime_write_session(path=path):
+                    for event in ("first", "second"):
+                        insert_audit_event(path=path, timestamp=datetime.now(timezone.utc), event_type=event, payload={})
+                    raise RuntimeError("abort batch")
+            with _connect(path, readonly=True) as connection:
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0], 0)
+
     def test_runtime_schema_bootstraps_runtime_database_tables(self) -> None:
         from momentum_alpha import runtime_schema
 

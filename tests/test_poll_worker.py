@@ -13,6 +13,42 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 
 class PollWorkerTests(unittest.TestCase):
+    def test_poll_only_rewrites_add_on_hour_when_it_advances(self) -> None:
+        from momentum_alpha.poll_worker import run_forever
+        from momentum_alpha.runtime_schema import _connect, bootstrap_runtime_db
+        from momentum_alpha.runtime_store import RuntimeStateStore
+
+        exchange_info = self._exchange_info()
+
+        class Client:
+            def fetch_exchange_info(self):
+                return exchange_info
+
+        first = datetime(2026, 4, 21, 1, 59, tzinfo=timezone.utc)
+        times = iter(first + timedelta(minutes=i) for i in range(3))
+        with TemporaryDirectory() as tmpdir:
+            store = RuntimeStateStore(Path(tmpdir) / "runtime.db")
+            bootstrap_runtime_db(path=store.path)
+            with _connect(store.path) as db:
+                db.execute("CREATE TABLE saved_hours(hour INTEGER)")
+                db.execute("""
+                    CREATE TRIGGER log_saved_hour AFTER INSERT ON strategy_state
+                    BEGIN
+                        INSERT INTO saved_hours VALUES (json_extract(NEW.payload_json, '$.last_add_on_hour'));
+                    END
+                """)
+            with patch("momentum_alpha.poll_worker_core_live._build_live_snapshots", return_value=[]):
+                run_forever(
+                    symbols=["BTCUSDT"], previous_leader_symbol=None, submit_orders=False,
+                    runtime_state_store=store, client_factory=Client, broker_factory=lambda client: object(),
+                    now_provider=lambda: next(times), sleep_fn=lambda seconds: None,
+                    logger=lambda message: None, max_ticks=3,
+                )
+            with _connect(store.path) as db:
+                hours = db.execute("SELECT hour FROM saved_hours ORDER BY rowid").fetchall()
+            self.assertEqual(hours, [(1,), (1,), (2,), (2,)])
+            self.assertEqual(store.load().last_add_on_hour, 2)
+
     def test_poll_timing_partitions_elapsed_time_and_accumulates_repeated_stages(self) -> None:
         from momentum_alpha.telemetry import PollTiming
 

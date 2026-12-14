@@ -42,6 +42,8 @@ def _merge_latest_stop_loss_exits(
         if symbol not in merged:
             merged[symbol] = candidate_value
             continue
+        if merged[symbol] == candidate_value:
+            continue
         existing_time = _parse_state_timestamp(merged[symbol])
         candidate_time = _parse_state_timestamp(candidate_value)
         if existing_time is None and candidate_time is not None:

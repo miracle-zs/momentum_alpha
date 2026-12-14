@@ -213,6 +213,7 @@ def run_forever(
                 timing=timing,
             )
             timing.switch("finalize")
+            saved_hour = last_add_on_hour
             new_hour = result.runtime_result.decision.new_last_add_on_hour
             if new_hour is not None and new_hour != last_add_on_hour and not _has_retryable_add_on_entry_failure(result):
                 last_add_on_hour = new_hour
@@ -221,7 +222,9 @@ def run_forever(
                 rate_limited_until = now + timedelta(
                     seconds=rate_limit_backoff_seconds(result.rate_limit_error, fallback_seconds=120),
                 )
-            if runtime_state_store is not None and last_add_on_hour is not None:
+            # run_once_live already saved the input hour with the strategy state.
+            # Only a newly accepted hour needs a second atomic update.
+            if runtime_state_store is not None and last_add_on_hour != saved_hour:
                 effective_last_add_on_hour = last_add_on_hour
 
                 def _persist_scheduler_state(existing: StoredStrategyState | None) -> StoredStrategyState:

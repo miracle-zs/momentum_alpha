@@ -352,6 +352,9 @@ atexit.register(close_cached_runtime_connections)
 
 
 def _runtime_connection_key(path: Path) -> Path:
+    active = _REUSED_RUNTIME_CONNECTION.get()
+    if active is not None and path == active[0]:
+        return active[0]
     return Path(path).resolve()
 
 
