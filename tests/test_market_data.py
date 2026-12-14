@@ -40,7 +40,8 @@ class MarketDataTests(unittest.TestCase):
             client=SimpleNamespace(fetch_ticker_prices=lambda: tickers), now=now,
             market_data_cache=cache,
         )
-        snapshots, candidates = build_live_market(**params)
+        snapshots, candidates, count = build_live_market(**params)
+        self.assertEqual(count, 4)
         self.assertEqual([s["symbol"] for s in snapshots], ["Z", "A", "C", "HELD"])
         self.assertEqual([s["symbol"] for s in candidates], ["A", "HELD"])
         self.assertEqual(snapshots, build_live_snapshots(**params))
@@ -69,6 +70,37 @@ class MarketDataTests(unittest.TestCase):
         self.assertTrue(full.execution_plan.entry_orders)
         self.assertTrue(full.execution_plan.stop_orders)
         self.assertEqual(full, reduced)
+
+    def test_audit_cut_preserves_ties_leader_and_external_holding(self) -> None:
+        from momentum_alpha.market_data import LiveMarketDataCache
+        from momentum_alpha.market_data_snapshots import build_live_market
+        from momentum_alpha.market_data_windows import _previous_closed_hour_window_ms
+        from momentum_alpha.telemetry import build_market_context_payloads
+
+        now = datetime(2026, 4, 21, 3, 0, tzinfo=timezone.utc)
+        cache = LiveMarketDataCache()
+        cache.daily_open_day = now.date()
+        cache.daily_open_prices = dict.fromkeys("ZYXAHD", Decimal("100"))
+        cache.previous_hour_window = _previous_closed_hour_window_ms(now=now)
+        cache.previous_hour_lows = dict.fromkeys("AH", (True, Decimal("90")))
+        params = dict(
+            symbols=list("ZYXADZ"), held_symbols={"H"}, client=object(), now=now,
+            market_data_cache=cache,
+            prefetched_tickers=[
+                {"symbol": s, "price": "110" if s in "ZYXA" else "100"} for s in "ZYXADH"
+            ],
+        )
+        full, expected, count = build_live_market(**params)
+        reduced, candidates, scanned = build_live_market(**params, audit_top_n=2)
+        self.assertEqual(scanned, count)
+        self.assertEqual(scanned, 6)
+        self.assertEqual([row["symbol"] for row in reduced], list("ZYAH"))
+        self.assertEqual(candidates, expected)
+        for included in ({"H"}, {"A", "H"}):
+            self.assertEqual(
+                build_market_context_payloads(snapshots=reduced, top_n=2, include_symbols=included),
+                build_market_context_payloads(snapshots=full, top_n=2, include_symbols=included),
+            )
 
     def test_mini_ticker_uses_market_route_on_both_networks(self) -> None:
         from threading import Event

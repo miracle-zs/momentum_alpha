@@ -404,13 +404,15 @@ def run_once_live(
         else _resolve_symbols(symbols=symbols, client=client)
     )
     held_symbols = set(initial_state.positions)
-    snapshots, candidates = build_live_market(
+    audit_top_n = 5
+    snapshots, candidates, symbol_count = build_live_market(
         symbols=resolved_symbols,
         held_symbols=held_symbols,
         client=client,
         now=now,
         market_data_cache=market_data_cache,
         prefetched_tickers=prefetched_tickers,
+        audit_top_n=audit_top_n,
     )
     snapshot_symbols = {snapshot["symbol"] for snapshot in candidates}
     missing_held_symbols = sorted(held_symbols - snapshot_symbols)
@@ -786,7 +788,7 @@ def run_once_live(
             exchange_symbols=(
                 market_data_cache.exchange_symbol_map(client=client) if market_data_cache is not None else None
             ),
-            top_n=5,
+            top_n=audit_top_n,
             include_symbols=telemetry_symbols,
         )
         decision_id = build_decision_id(now=now)
@@ -803,7 +805,7 @@ def run_once_live(
                 decision_id=decision_id,
                 payload={
                     "decision_id": decision_id,
-                    "symbol_count": len(snapshots),
+                    "symbol_count": symbol_count,
                     "base_entry_symbols": [intent.symbol for intent in result.runtime_result.decision.base_entries],
                     "skipped_base_symbols": skipped_base_symbols,
                     "add_on_symbols": [intent.symbol for intent in result.runtime_result.decision.add_on_entries],
@@ -953,7 +955,7 @@ def run_once_live(
                 decision_id=decision_id,
                 position_count=position_count,
                 order_status_count=order_status_count,
-                symbol_count=len(snapshots),
+                symbol_count=symbol_count,
                 submit_orders=submit_orders,
                 restore_positions=restore_positions,
                 execute_stop_replacements=execute_stop_replacements,
@@ -980,7 +982,7 @@ def run_once_live(
                 account_info=account_info,
                 payload={
                     "decision_id": decision_id,
-                    "symbol_count": len(snapshots),
+                    "symbol_count": symbol_count,
                     "base_entry_symbols": [intent.symbol for intent in result.runtime_result.decision.base_entries],
                     "add_on_symbols": [intent.symbol for intent in result.runtime_result.decision.add_on_entries],
                     "updated_stop_symbols": sorted(result.runtime_result.decision.updated_stop_prices),

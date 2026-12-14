@@ -37,7 +37,7 @@ class PollWorkerTests(unittest.TestCase):
                         INSERT INTO saved_hours VALUES (json_extract(NEW.payload_json, '$.last_add_on_hour'));
                     END
                 """)
-            with patch("momentum_alpha.poll_worker_core_live.build_live_market", return_value=([], [])):
+            with patch("momentum_alpha.poll_worker_core_live.build_live_market", return_value=([], [], 0)):
                 run_forever(
                     symbols=["BTCUSDT"], previous_leader_symbol=None, submit_orders=False,
                     runtime_state_store=store, client_factory=Client, broker_factory=lambda client: object(),
@@ -129,7 +129,7 @@ class PollWorkerTests(unittest.TestCase):
         }
 
     @staticmethod
-    def _leader_change_market() -> tuple[list[dict], list[dict]]:
+    def _leader_change_market() -> tuple[list[dict], list[dict], int]:
         snapshots = [
             {
                 "symbol": "BTCUSDT",
@@ -151,7 +151,7 @@ class PollWorkerTests(unittest.TestCase):
             },
         ]
 
-        return snapshots, snapshots[1:]
+        return snapshots, snapshots[1:], len(snapshots)
 
     def test_poll_worker_exports_live_entrypoints(self) -> None:
         from momentum_alpha import poll_worker
