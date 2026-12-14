@@ -72,8 +72,8 @@ class PollWorkerTests(unittest.TestCase):
         workers = []
 
         class Client:
-            def preconnect(self) -> None:
-                workers.append(current_thread())
+            def preconnect(self, *, connections: int) -> None:
+                workers.append((current_thread(), connections))
                 started.set()
 
         now = datetime(2026, 4, 21, 1, 0, 56, tzinfo=timezone.utc)
@@ -89,7 +89,86 @@ class PollWorkerTests(unittest.TestCase):
             )
             loop.call_args.kwargs["on_prepare"](now)
             self.assertTrue(started.wait(timeout=2))
-            self.assertIsNot(workers[0], current_thread())
+            self.assertIsNot(workers[0][0], current_thread())
+            self.assertEqual(workers[0][1], 2)
+
+    def test_parallel_market_read_matches_serial_decision_and_request_count(self) -> None:
+        from threading import Barrier
+        from unittest.mock import Mock
+        from momentum_alpha.market_data import LiveMarketDataCache
+        from momentum_alpha.market_data_windows import _previous_closed_hour_window_ms
+        from momentum_alpha.poll_worker_core_live import run_once_live
+
+        now = datetime(2026, 4, 21, 1, 1, tzinfo=timezone.utc)
+        symbols = ["BTCUSDT", "ETHUSDT"]
+        results = []
+        for parallel, stream in [(False, False), (True, False), (True, True)]:
+            barrier = Barrier(2, timeout=2) if parallel and not stream else None
+            cache = LiveMarketDataCache()
+            cache.daily_open_day = now.date()
+            cache.daily_open_prices = dict.fromkeys(symbols, Decimal("100"))
+            cache.previous_hour_window = _previous_closed_hour_window_ms(now=now)
+            cache.previous_hour_lows = dict.fromkeys(symbols, (True, Decimal("90")))
+            if stream:
+                cache.mini_ticker_stream_handle = object()
+                cache.stream_latest_prices = {s: (Decimal(p), now) for s, p in zip(symbols, ["115", "120"])}
+
+            def account():
+                if barrier:
+                    barrier.wait()
+                return {"positions": []}
+
+            def tickers():
+                if barrier:
+                    barrier.wait()
+                return [{"symbol": "BTCUSDT", "price": "115"}, {"symbol": "ETHUSDT", "price": "120"}]
+
+            client = Mock(spec=["fetch_account_info", "fetch_ticker_prices", "fetch_exchange_info"])
+            client.supports_concurrent_requests = parallel
+            client.fetch_exchange_info.return_value = self._exchange_info()
+            client.fetch_account_info.side_effect = account
+            client.fetch_ticker_prices.side_effect = tickers
+            logs: list[str] = []
+            result = run_once_live(
+                symbols=symbols, now=now, previous_leader_symbol="BTCUSDT",
+                client=client, broker=object(), submit_orders=False, market_data_cache=cache,
+                logger=logs.append,
+            )
+            timings = [line for line in logs if "event=parallel-account-tickers" in line]
+            self.assertEqual(len(timings), 1 if parallel and not stream else 0)
+            for line in timings:
+                self.assertGreaterEqual(float(line.split("elapsed_ms=")[1]), 0)
+            client.fetch_account_info.assert_called_once()
+            self.assertEqual(client.fetch_ticker_prices.call_count, 0 if stream else 1)
+            results.append(result.runtime_result)
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0], results[2])
+        self.assertEqual(results[0].decision.new_previous_leader_symbol, "ETHUSDT")
+
+    def test_parallel_read_failure_stops_before_orders(self) -> None:
+        from unittest.mock import Mock
+        from momentum_alpha.market_data import LiveMarketDataCache
+        from momentum_alpha.poll_worker_core_live import run_once_live
+
+        for failure in ("account", "ticker"):
+            with self.subTest(failure=failure):
+                client = Mock(supports_concurrent_requests=True)
+                account = Mock()
+                broker = Mock()
+                if failure == "account":
+                    account.snapshot.side_effect = TimeoutError("account")
+                else:
+                    client.fetch_ticker_prices.side_effect = TimeoutError("ticker")
+                with self.assertRaisesRegex(TimeoutError, failure):
+                    run_once_live(
+                        symbols=["BTCUSDT"], now=datetime(2026, 4, 21, 1, 1, tzinfo=timezone.utc),
+                        previous_leader_symbol=None, client=client, broker=broker, submit_orders=True,
+                        restore_positions=True, execute_stop_replacements=True,
+                        market_data_cache=LiveMarketDataCache(), account_state_cache=account,
+                    )
+                client.fetch_ticker_prices.assert_called_once()
+                account.snapshot.assert_called_once()
+                self.assertEqual(broker.method_calls, [])
 
     def test_shutdown_signal_handler_only_requests_graceful_stop(self) -> None:
         from threading import Event

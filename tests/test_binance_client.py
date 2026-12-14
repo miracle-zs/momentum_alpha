@@ -16,6 +16,22 @@ if str(SRC) not in sys.path:
 class BinanceClientTests(unittest.TestCase):
     @patch("momentum_alpha.binance_client.getproxies", return_value={})
     @patch("momentum_alpha.binance_client.http.client.HTTPSConnection")
+    def test_partial_preconnect_keeps_first_connection_available(self, https, proxies) -> None:
+        from momentum_alpha.binance_client import BinanceRestClient
+
+        client = BinanceRestClient(api_key="", api_secret="", logger=lambda line: None)
+        self.addCleanup(client.close)
+        first = Mock()
+        first.getresponse.return_value = Mock(status=200, headers={}, will_close=False, read=Mock(return_value=b"[]"))
+        https.side_effect = [first, TimeoutError("second connection failed")]
+        client.preconnect(connections=2)
+        self.assertEqual(https.call_count, 2)
+        first.request.assert_not_called()
+        self.assertEqual(client.fetch_ticker_prices(), [])
+        first.request.assert_called_once()
+
+    @patch("momentum_alpha.binance_client.getproxies", return_value={})
+    @patch("momentum_alpha.binance_client.http.client.HTTPSConnection")
     def test_preconnect_reuses_tls_without_sending_a_request(self, https, proxies) -> None:
         from momentum_alpha.binance_client import BinanceRestClient
 

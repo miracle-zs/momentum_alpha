@@ -13,6 +13,7 @@ def _build_live_snapshots(
     client,
     now: datetime,
     market_data_cache: LiveMarketDataCache | None = None,
+    prefetched_tickers: list[dict] | None = None,
 ) -> list[dict]:
     cache = market_data_cache or LiveMarketDataCache()
     tracked_symbols = list(dict.fromkeys([*symbols, *sorted(held_symbols)]))
@@ -20,6 +21,7 @@ def _build_live_snapshots(
         symbols=tracked_symbols,
         client=client,
         fallback_symbols=held_symbols,
+        prefetched_tickers=prefetched_tickers,
         now=now,
     )
     cache.ensure_daily_open_prices(

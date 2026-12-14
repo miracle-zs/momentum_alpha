@@ -19,6 +19,9 @@ from .market_data_daily_open_stream import DailyOpenKlineStream, DailyOpenUpdate
 from .market_data_ticker_stream import MiniTickerStream, MiniTickerUpdate
 
 
+MAX_STREAM_AGE_SECONDS = 15
+
+
 class LiveMarketDataCache:
     def __init__(
         self,
@@ -93,6 +96,21 @@ class LiveMarketDataCache:
         self.mini_ticker_stream_handle.stop()
         self.mini_ticker_stream_handle = None
 
+    def fresh_stream_prices(
+        self, *, symbols: list[str], now: datetime | None, max_stream_age_seconds: int = MAX_STREAM_AGE_SECONDS,
+    ) -> dict[str, Decimal] | None:
+        if self.mini_ticker_stream_handle is None:
+            return None
+        ref_time = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+        prices: dict[str, Decimal] = {}
+        with self._stream_prices_lock:
+            for symbol in symbols:
+                update = self.stream_latest_prices.get(symbol)
+                if update is None or abs((ref_time - update[1]).total_seconds()) > max_stream_age_seconds:
+                    return None
+                prices[symbol] = update[0]
+        return prices
+
     def latest_prices(
         self,
         *,
@@ -100,22 +118,18 @@ class LiveMarketDataCache:
         client,
         fallback_symbols: set[str] | None = None,
         now: datetime | None = None,
-        max_stream_age_seconds: int = 15,
+        max_stream_age_seconds: int = MAX_STREAM_AGE_SECONDS,
+        prefetched_tickers: list[dict] | None = None,
     ) -> dict[str, Decimal]:
-        if self.mini_ticker_stream_handle is not None and self.stream_latest_prices:
-            ref_time = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
-            with self._stream_prices_lock:
-                stream_snapshot = {
-                    sym: price
-                    for sym, (price, observed_at) in self.stream_latest_prices.items()
-                    if abs((ref_time - observed_at).total_seconds()) <= max_stream_age_seconds
-                }
-            matched = {sym: stream_snapshot[sym] for sym in symbols if sym in stream_snapshot}
-            if len(matched) >= len(symbols):
+        if prefetched_tickers is None:
+            matched = self.fresh_stream_prices(
+                symbols=symbols, now=now, max_stream_age_seconds=max_stream_age_seconds,
+            )
+            if matched is not None:
                 return matched
 
-        try:
-            tickers = client.fetch_ticker_prices()
+        if prefetched_tickers is not None or hasattr(client, "fetch_ticker_prices"):
+            tickers = prefetched_tickers if prefetched_tickers is not None else client.fetch_ticker_prices()
             symbol_set = set(symbols)
             prices: dict[str, Decimal] = {}
             for ticker in tickers:
@@ -136,7 +150,7 @@ class LiveMarketDataCache:
                     except (KeyError, InvalidOperation, TypeError):
                         continue
             return prices
-        except AttributeError:
+        else:
             prices = {}
             for symbol in symbols:
                 try:

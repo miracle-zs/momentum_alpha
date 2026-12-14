@@ -14,6 +14,21 @@ if str(SRC) not in sys.path:
 
 
 class MarketDataTests(unittest.TestCase):
+    def test_prefetched_batch_only_refetches_missing_held_symbol(self) -> None:
+        from unittest.mock import Mock
+        from momentum_alpha.market_data import LiveMarketDataCache
+
+        client = Mock()
+        client.fetch_ticker_price.return_value = {"symbol": "ETHUSDT", "price": "200"}
+        prices = LiveMarketDataCache().latest_prices(
+            symbols=["BTCUSDT", "ETHUSDT", "SOLUSDT"], client=client,
+            fallback_symbols={"ETHUSDT"},
+            prefetched_tickers=[{"symbol": "BTCUSDT", "price": "100"}],
+        )
+        self.assertEqual(prices, {"BTCUSDT": Decimal("100"), "ETHUSDT": Decimal("200")})
+        client.fetch_ticker_prices.assert_not_called()
+        client.fetch_ticker_price.assert_called_once_with(symbol="ETHUSDT")
+
     def test_market_data_split_modules_export_key_entrypoints(self) -> None:
         from momentum_alpha import (
             market_data_cache,

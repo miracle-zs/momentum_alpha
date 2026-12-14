@@ -250,13 +250,20 @@ class _KeepAliveHttpOpener:
         port = parts.port or (443 if scheme == "https" else 80)
         return scheme, host, port
 
-    def preconnect(self, url: str, *, timeout: float) -> None:
+    def preconnect(self, url: str, *, timeout: float, connections: int) -> None:
         key = self._direct_target(url)
         if key is None:
             return
         scheme, host, port = key
-        conn, _ = self._checkout(scheme=scheme, host=host, port=port, timeout=timeout)
-        self._checkin(key=key, conn=conn)
+        # Hold the sockets until all checkouts finish so each one is distinct.
+        ready: list[http.client.HTTPConnection] = []
+        try:
+            for _ in range(connections):
+                conn, _reused = self._checkout(scheme=scheme, host=host, port=port, timeout=timeout)
+                ready.append(conn)
+        finally:
+            for conn in ready:
+                self._checkin(key=key, conn=conn)
 
     def __call__(self, request: Request, timeout: float = 10.0):
         key = self._direct_target(request.full_url)
@@ -370,12 +377,14 @@ class BinanceRestClient:
         if self._owned_opener is not None:
             self._owned_opener.close()
 
-    def preconnect(self) -> None:
+    def preconnect(self, *, connections: int = 1) -> None:
         """Open the transport only. Sign and send at the actual tick."""
         if self._owned_opener is None:
             return
         try:
-            self._owned_opener.preconnect(self.base_url, timeout=min(2.0, self.timeout_seconds))
+            self._owned_opener.preconnect(
+                self.base_url, timeout=min(2.0, self.timeout_seconds), connections=connections,
+            )
         except OSError as exc:
             # The scheduled request can still open its own connection.
             emit_structured_log(self.logger, service="binance-client", event="preconnect-failed",

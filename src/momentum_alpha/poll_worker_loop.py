@@ -161,7 +161,9 @@ def run_forever(
         if rate_limited_until is not None and now < rate_limited_until:
             return
         # DNS and TLS must never delay the minute boundary.
-        threading.Thread(target=client.preconnect, name="binance-preconnect", daemon=True).start()
+        threading.Thread(
+            target=client.preconnect, kwargs={"connections": 2}, name="binance-preconnect", daemon=True,
+        ).start()
 
     def _run_once(now):
         nonlocal rate_limited_until, last_add_on_hour

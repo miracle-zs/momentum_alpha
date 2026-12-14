@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
+from time import perf_counter
 
 from momentum_alpha.audit import AuditRecorder
 from momentum_alpha.broker import BinanceBroker
@@ -303,12 +305,31 @@ def run_once_live(
             client=client,
             runtime_db_path=(runtime_state_store.path if runtime_state_store is not None else None),
         )
-    account_snapshot = account_state_cache.snapshot(
-        now=now,
-        stored_state=stored_state,
-        restore_positions=restore_positions,
-        submit_orders=submit_orders,
+    # Only the unfiltered ticker batch is independent of restored positions.
+    parallel_tickers = (
+        symbols is not None and len(symbols) > 0
+        and market_data_cache is not None
+        and getattr(client, "supports_concurrent_requests", False) is True
+        and callable(getattr(client, "fetch_ticker_prices", None))
+        and market_data_cache.fresh_stream_prices(symbols=symbols, now=now) is None
     )
+    read_started = perf_counter()
+    with (ThreadPoolExecutor(max_workers=1) if parallel_tickers else nullcontext()) as pool:
+        ticker_read = pool.submit(client.fetch_ticker_prices) if pool is not None else None
+        account_snapshot = account_state_cache.snapshot(
+            now=now,
+            stored_state=stored_state,
+            restore_positions=restore_positions,
+            submit_orders=submit_orders,
+        )
+        prefetched_tickers = ticker_read.result() if ticker_read is not None else None
+    if parallel_tickers and logger is not None:
+        emit_structured_log(
+            logger,
+            service="poll",
+            event="parallel-account-tickers",
+            elapsed_ms=round((perf_counter() - read_started) * 1000, 3),
+        )
     current_day = now.astimezone(timezone.utc).date()
     stored_daily_base_signal_times = {}
     stored_daily_base_signal_counts = {}
@@ -381,6 +402,7 @@ def run_once_live(
         client=client,
         now=now,
         market_data_cache=market_data_cache,
+        prefetched_tickers=prefetched_tickers,
     )
     snapshot_symbols = {snapshot["symbol"] for snapshot in snapshots}
     missing_held_symbols = sorted(held_symbols - snapshot_symbols)
