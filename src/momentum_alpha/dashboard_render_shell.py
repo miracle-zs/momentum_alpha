@@ -166,7 +166,9 @@ def render_dashboard_room_nav(
     links = "".join(
         (
             f'<a class="dashboard-tab{" is-active" if room == active_room else ""}" '
-            f'data-dashboard-room="{room}" href="{_build_dashboard_room_href(room=room, account_range_key=account_range_key, review_view=review_view)}">{escape(labels[room])}</a>'
+            f'data-dashboard-room="{room}" '
+            f'{"aria-current=\"page\" " if room == active_room else ""}'
+            f'href="{_build_dashboard_room_href(room=room, account_range_key=account_range_key, review_view=review_view)}">{escape(labels[room])}</a>'
         )
         for room in DASHBOARD_ROOMS
     )
@@ -191,6 +193,17 @@ def render_dashboard_shell(
     room_nav_html: str,
     room_content_html: str,
 ) -> str:
+    is_manual_room = active_room == "review"
+    refresh_state_classes = ["refresh-indicator"]
+    if health_status != "OK":
+        refresh_state_classes.extend(["error", "header-refresh-status"])
+        refresh_label = "Unable to refresh"
+    elif is_manual_room:
+        refresh_state_classes.extend(["header-refresh-status", "is-manual"])
+        refresh_label = "Manual refresh"
+    else:
+        refresh_state_classes.append("header-refresh-status")
+        refresh_label = "Auto refresh 5s"
     return (
         "<body>"
         "<div class='app'>"
@@ -206,9 +219,13 @@ def render_dashboard_shell(
         "<div class='header-status' data-dashboard-section='status'>"
         "<div class='header-runtime' data-dashboard-section='toolbar'>"
         f"<div class='status-line'>Last update <strong id='last-updated-text'>{escape(format_timestamp_for_display(latest_update_display))}</strong></div>"
-        "<div class='status-line'>Auto refresh 5s</div>"
-        "<button type='button' class='action-button header-refresh-button' id='manual-refresh-button' title='Refresh dashboard'>"
-        "<span aria-hidden='true'>&#8635;</span><span class='action-button-label'>Refresh</span>"
+        "<span class='status-divider' aria-hidden='true'></span>"
+        f"<div class='{' '.join(refresh_state_classes)}' id='refresh-indicator' aria-live='polite'>"
+        "<span class='refresh-dot' aria-hidden='true'></span>"
+        f"<span id='refresh-indicator-text'>{escape(refresh_label)}</span>"
+        "</div>"
+        "<button type='button' class='action-button header-refresh-button' id='manual-refresh-button' title='Refresh dashboard (R)'>"
+        "<span aria-hidden='true'>&#8635;</span><span class='action-button-label'>Refresh</span><kbd class='shortcut-hint' aria-hidden='true'>R</kbd>"
         "</button>"
         "</div>"
         f"<div class='mode-badge {escape(execution_mode_state)}'>{escape(execution_mode_label)}</div>"
@@ -216,7 +233,7 @@ def render_dashboard_shell(
         "</div>"
         "</header>"
         f"{room_nav_html}"
-        f"<div class='dashboard-tab-shell' data-dashboard-active-room='{active_room}'>{room_content_html}</div>"
+        f"<main class='dashboard-tab-shell' data-dashboard-active-room='{active_room}'>{room_content_html}</main>"
         "</div>"
         "</div>"
     )
@@ -543,10 +560,7 @@ def render_dashboard_body(
             room_nav_html=room_nav_html,
             room_content_html=room_content_html,
         )
-        + f"  <div class=\"refresh-indicator {'error' if health_status != 'OK' else ''}\" id=\"refresh-indicator\">\n"
-        + "    <div class=\"refresh-dot\"></div>\n"
-        + f"    <span id=\"refresh-indicator-text\">{'Unable to refresh' if health_status != 'OK' else 'Auto refresh: 5s'}</span>\n"
-        + "  </div>\n"
+        + "\n"
     )
 
 

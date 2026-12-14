@@ -22,9 +22,7 @@ def _render_dashboard_responsive_styles() -> str:
       .review-summary-copy-block { flex: 0 0 auto; min-width: 0; }
       .review-summary-copy { max-width: none; text-align: left; }
       .review-summary-ribbon-items { width: 100%; }
-      .system-summary-head { flex-direction: column; align-items: flex-start; }
-      .system-summary-copy { max-width: none; text-align: left; }
-      .system-summary-strip .decision-grid { grid-template-columns: 1fr; }
+      .system-diagnostics-panel .decision-grid { grid-template-columns: 1fr; }
       .system-health-path { width: 100%; }
       .account-overview-grid { grid-template-columns: repeat(3, 1fr); }
       .account-snapshot-grid { grid-template-columns: repeat(2, 1fr); }
@@ -44,8 +42,13 @@ def _render_dashboard_responsive_styles() -> str:
       .header { flex-direction: column; align-items: flex-start; gap: 16px; }
       .header-status { justify-content: flex-start; width: 100%; }
       .header-runtime { justify-content: flex-start; width: 100%; flex-wrap: wrap; }
-      .dashboard-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 0; gap: 4px; }
-      .dashboard-tab { min-width: 0; padding-inline: 2px; font-size: 0.66rem; white-space: nowrap; }
+      .dashboard-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 4px 0 0; gap: 4px; }
+      .dashboard-tab { min-width: 0; padding: 8px 4px; font-size: 0.72rem; white-space: nowrap; }
+      .status-divider { display: none; }
+      .health-item { grid-template-columns: 8px 1fr auto; }
+      .health-msg { grid-column: 2 / -1; }
+      .event-item { grid-template-columns: 1fr auto; gap: 6px 12px; }
+      .event-detail { grid-column: 1 / -1; }
       .decision-grid { grid-template-columns: 1fr; }
       .positions-table { min-width: 1040px; font-size: 0.68rem; }
       .positions-table th, .positions-table td { padding: 8px; }
@@ -79,5 +82,8 @@ def _render_dashboard_responsive_styles() -> str:
       .analytics-card-list.mobile-only { display: flex; }
       .trade-history.desktop-only { display: none; }
       .trade-card-list.mobile-only { display: flex; }
+    }
+    @media (pointer: coarse) {
+      .shortcut-hint { display: none; }
     }
     """

@@ -84,7 +84,7 @@ class DashboardServerTests(unittest.TestCase):
                 server_factory=FakeServer,
             )
             handler = captured["handler_class"].__new__(captured["handler_class"])
-            handler.path = "/assets/dashboard.css?v=1"
+            handler.path = "/assets/dashboard.css?v=2"
             responses = []
             headers = []
             handler.send_response = responses.append

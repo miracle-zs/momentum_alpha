@@ -7,9 +7,9 @@ from .dashboard_assets_styles import render_dashboard_styles
 ECHARTS_CDNJS_URL = "https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"
 ECHARTS_CDNJS_INTEGRITY = "sha512-XSmbX3mhrD2ix5fXPTRQb2FwK22sRMVQTpBP2ac8hX7Dh/605hA2QDegVWiAvZPiXIxOV0CbkmUjGionDpbCmw=="
 ECHARTS_JSDELIVR_URL = "https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js"
-DASHBOARD_CSS_ASSET_PATH = "assets/dashboard.css?v=1"
+DASHBOARD_CSS_ASSET_PATH = "assets/dashboard.css?v=2"
 DASHBOARD_CSS_ASSET_ROUTE = "/assets/dashboard.css"
-DASHBOARD_JS_ASSET_PATH = "assets/dashboard.js?v=2"
+DASHBOARD_JS_ASSET_PATH = "assets/dashboard.js?v=3"
 DASHBOARD_JS_ASSET_ROUTE = "/assets/dashboard.js"
 
 
@@ -48,8 +48,10 @@ def render_dashboard_head(*, external_stylesheet: bool = False) -> str:
       --bg-panel: linear-gradient(145deg, rgba(14,18,27,0.94), rgba(8,10,15,0.98));
       --bg-card: rgba(16,20,29,0.84);
       --fg: #f5f6f8;
+      --fg-secondary: #cfd6e3;
       --fg-muted: #9aa3b2;
       --accent: #f5d28a;
+      --accent-soft: rgba(245,210,138,0.12);
       --accent-strong: #8ad2ff;
       --accent-glow: rgba(245,210,138,0.25);
       --success: #00ff88;
@@ -57,11 +59,15 @@ def render_dashboard_head(*, external_stylesheet: bool = False) -> str:
       --warning: #ffb800;
       --danger: #ff4466;
       --danger-bg: rgba(255,68,102,0.1);
-      --border: rgba(184,160,120,0.12);
-      --border-accent: rgba(245,210,138,0.32);
+      --border: rgba(184,160,120,0.14);
+      --border-subtle: rgba(255,255,255,0.07);
+      --border-accent: rgba(245,210,138,0.38);
+      --shadow-card: 0 2px 6px rgba(0,0,0,0.22);
+      --shadow-elevated: 0 14px 36px rgba(0,0,0,0.45);
       --shadow: 0 16px 48px rgba(0,0,0,0.45);
-      --radius: 18px;
-      --radius-sm: 10px;
+      --radius: 14px;
+      --radius-sm: 8px;
+      --radius-xs: 6px;
     }}
     * {{ margin: 0; padding: 0; box-sizing: border-box; }}
     body {{
@@ -151,15 +157,18 @@ def render_dashboard_head(*, external_stylesheet: bool = False) -> str:
       background-clip: text;
     }}
     .title-group p {{
-      font-size: 0.7rem;
+      font-size: 0.72rem;
       color: var(--fg-muted);
-      margin-top: 1px;
+      margin-top: 2px;
     }}
     .status-badge {{
-      padding: 7px 12px;
-      border-radius: 100px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: var(--radius-xs);
       font-size: 0.7rem;
-      font-weight: 600;
+      font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.08em;
       border: 1px solid;
@@ -167,21 +176,23 @@ def render_dashboard_head(*, external_stylesheet: bool = False) -> str:
     .status-badge.ok {{
       background: var(--success-bg);
       color: var(--success);
-      border-color: rgba(0,255,136,0.3);
+      border-color: rgba(0,255,136,0.28);
     }}
     .status-badge.fail {{
       background: var(--danger-bg);
       color: var(--danger);
-      border-color: rgba(255,68,102,0.3);
+      border-color: rgba(255,68,102,0.36);
       animation: pulse-danger 2s infinite;
     }}
     .mode-badge {{
-      padding: 7px 11px;
-      border-radius: 100px;
-      font-size: 0.68rem;
-      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      padding: 5px 10px;
+      border-radius: var(--radius-xs);
+      font-size: 0.7rem;
+      font-weight: 700;
       text-transform: uppercase;
-      letter-spacing: 0.12em;
+      letter-spacing: 0.08em;
       border: 1px solid;
     }}
     .mode-badge.danger {{
@@ -191,9 +202,9 @@ def render_dashboard_head(*, external_stylesheet: bool = False) -> str:
       box-shadow: 0 0 0 1px rgba(255,68,102,0.12);
     }}
     .mode-badge.warning {{
-      background: rgba(255,184,0,0.11);
+      background: rgba(255,184,0,0.1);
       color: var(--warning);
-      border-color: rgba(255,184,0,0.36);
+      border-color: rgba(255,184,0,0.32);
     }}
     @keyframes pulse-danger {{
       0%, 100% {{ box-shadow: 0 0 0 0 rgba(255,68,102,0.4); }}
@@ -319,9 +330,9 @@ def render_dashboard_head(*, external_stylesheet: bool = False) -> str:
     .dashboard-tabs {{
       display: flex;
       flex-wrap: wrap;
-      gap: 26px;
+      gap: 6px;
       margin-bottom: 14px;
-      padding: 0 2px;
+      padding: 6px 0 0;
       border-bottom: 1px solid var(--border);
     }}
     .dashboard-tab {{
@@ -329,21 +340,24 @@ def render_dashboard_head(*, external_stylesheet: bool = False) -> str:
       align-items: center;
       justify-content: center;
       min-width: 0;
-      padding: 11px 2px 10px;
+      padding: 8px 14px 9px;
+      border-radius: var(--radius-xs) var(--radius-xs) 0 0;
       border-bottom: 2px solid transparent;
       color: var(--fg-muted);
       text-decoration: none;
-      font-size: 0.72rem;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      transition: transform 0.2s, background 0.2s, border-color 0.2s, color 0.2s;
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      transition: background 0.18s, border-color 0.18s, color 0.18s;
     }}
     .dashboard-tab:hover {{
       color: var(--fg);
-      border-bottom-color: rgba(245,210,138,0.28);
+      background: rgba(255,255,255,0.04);
+      border-bottom-color: rgba(245,210,138,0.32);
     }}
     .dashboard-tab.is-active {{
       color: var(--accent);
+      background: var(--accent-soft);
       border-bottom-color: var(--accent);
     }}
     .dashboard-tab-shell {{
@@ -358,40 +372,87 @@ def render_dashboard_head(*, external_stylesheet: bool = False) -> str:
     .status-line {{
       display: inline-flex;
       align-items: center;
-      gap: 10px;
-      padding: 6px 9px;
-      border-radius: 999px;
-      background: rgba(255,255,255,0.04);
-      border: 1px solid var(--border);
+      gap: 6px;
+      padding: 4px 2px;
       color: var(--fg-muted);
-      font-size: 0.68rem;
+      font-size: 0.74rem;
+    }}
+    .status-line strong {{
+      color: var(--fg-secondary);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }}
+    .status-divider {{
+      width: 1px;
+      height: 14px;
+      background: var(--border);
+      flex-shrink: 0;
+    }}
+    .header-refresh-status {{
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 8px;
+      border-radius: var(--radius-xs);
+      color: var(--fg-muted);
+      font-size: 0.72rem;
+    }}
+    .header-refresh-status.error {{
+      background: var(--danger-bg);
+      color: var(--danger);
+    }}
+    .header-refresh-status.is-manual .refresh-dot {{
+      background: var(--fg-muted);
+      animation: none;
+      opacity: 0.6;
     }}
     .action-button {{
       border: 1px solid var(--border-accent);
-      background: rgba(245,210,138,0.08);
-      color: var(--fg);
-      border-radius: 999px;
-      padding: 7px 10px;
-      font-size: 0.68rem;
-      letter-spacing: 0.12em;
+      background: linear-gradient(180deg, rgba(245,210,138,0.2), rgba(245,210,138,0.1));
+      color: var(--accent);
+      border-radius: var(--radius-sm);
+      padding: 6px 12px;
+      font-size: 0.74rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
       text-transform: uppercase;
       cursor: pointer;
-      transition: transform 0.2s, background 0.2s, border-color 0.2s;
+      box-shadow: var(--shadow-card);
+      transition: transform 0.16s, background 0.16s, border-color 0.16s, color 0.16s;
     }}
     .action-button:hover {{
       transform: translateY(-1px);
-      background: rgba(245,210,138,0.16);
+      background: linear-gradient(180deg, rgba(245,210,138,0.28), rgba(245,210,138,0.16));
+      border-color: var(--accent);
+      color: var(--fg);
     }}
     .action-button.is-refreshing {{
-      border-color: rgba(255,184,0,0.35);
-      background: rgba(255,184,0,0.1);
+      border-color: rgba(255,184,0,0.45);
+      background: rgba(255,184,0,0.14);
+      color: var(--warning);
     }}
     .header-refresh-button {{
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 6px;
-      min-height: 30px;
+      min-height: 32px;
+    }}
+    .shortcut-hint {{
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 4px;
+      border-radius: 4px;
+      border: 1px solid rgba(245,210,138,0.32);
+      background: rgba(0,0,0,0.28);
+      color: var(--fg-secondary);
+      font-family: 'JetBrains Mono', 'SF Mono', monospace;
+      font-size: 0.64rem;
+      font-weight: 600;
+      line-height: 1;
     }}
 
     <!-- render_dashboard_styles -->

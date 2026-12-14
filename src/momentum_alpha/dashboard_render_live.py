@@ -8,7 +8,10 @@ def _render_live_support_card(*, title: str, summary: str, content_html: str) ->
     return (
         f"<details class='live-support-card' data-live-support-card='{escape(support_key)}'>"
         "<summary class='live-support-summary'>"
+        "<span class='live-support-summary-head'>"
+        "<span class='disclosure-chevron' aria-hidden='true'></span>"
         f"<span class='live-support-title'>{escape(title)}</span>"
+        "</span>"
         f"<span class='live-support-status'>{escape(summary)}</span>"
         "</summary>"
         f"<div class='live-support-body'>{content_html}</div>"

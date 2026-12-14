@@ -81,6 +81,24 @@ def render_position_cards(positions: list[dict]) -> str:
             for i, leg in enumerate(legs)
         ) if legs else "No legs"
         legs_summary = "n/a" if leg_count in (None, "") else f"{escape(str(leg_count))} leg{'s' if str(leg_count) != '1' else ''}"
+        if legs:
+            legs_popover_id = f"pos-legs-{index}"
+            legs_popover_items = "".join(
+                f"<li class='detail-popover-item'>Leg {i+1}: {escape(str(leg.get('type') or '-'))} · {escape(str((leg.get('time') or '')[:10]))}</li>"
+                for i, leg in enumerate(legs)
+            )
+            legs_cell_html = (
+                f"<button type='button' class='position-legs-summary detail-popover-trigger' "
+                f"popovertarget='{legs_popover_id}' aria-label='View legs for {symbol}' title='{escape(legs_detail)}'>"
+                f"{legs_summary}<span class='detail-popover-icon' aria-hidden='true'>&#9432;</span>"
+                "</button>"
+                f"<div id='{legs_popover_id}' popover='auto' class='detail-popover'>"
+                f"<div class='detail-popover-title'>{symbol} Legs</div>"
+                f"<ul class='detail-popover-list'>{legs_popover_items}</ul>"
+                "</div>"
+            )
+        else:
+            legs_cell_html = f"<span class='position-legs-summary' title='{escape(legs_detail)}'>{legs_summary}</span>"
 
         rows += (
             "<tr>"
@@ -97,7 +115,7 @@ def render_position_cards(positions: list[dict]) -> str:
             f"<td><span class='position-primary metric-danger'>{stop}</span><span class='position-subtle'>Distance to Stop % {distance_to_stop}</span></td>"
             f"<td>{notional}</td>"
             f"<td>{opened_at}</td>"
-            f"<td><span class='position-legs-summary' title='{escape(legs_detail)}'>{legs_summary}</span></td>"
+            f"<td>{legs_cell_html}</td>"
             "</tr>"
         )
 

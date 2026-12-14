@@ -15,43 +15,33 @@ def render_dashboard_performance_tab(
 ) -> str:
     return (
         '<div class="dashboard-tab-panel" data-dashboard-room-content="review">'
-        "<section class='section-frame' data-collapsible-section='review'>"
-        "<div class='section-topbar'>"
-        "<div>"
-        "<div class='section-header'>复盘室</div>"
-        "<div class='section-subtitle' style='margin-top:4px;color:var(--fg-muted);font-size:0.72rem;'>Trade review analysis starts with the summary strip, then drills into trade detail and evidence tables.</div>"
-        "</div>"
-        "<button type='button' class='section-toggle' data-section-toggle='review'>Collapse</button>"
-        "</div>"
-        "<div class='dashboard-section section-body review-analysis-shell'>"
-        "<div class='review-summary-strip'>"
+        "<section class='section-frame review-analysis-shell'>"
+        "<div class='dashboard-section review-summary-strip'>"
         "<div class='review-summary-ribbon'>"
         "<div class='review-summary-copy-block'>"
         "<div class='section-header review-summary-kicker'>TRADE REVIEW SUMMARY</div>"
-        "<div class='review-summary-copy'>High-level read on closed-trade quality before drilling into the ledger.</div>"
         "</div>"
         f"<div class='review-summary-ribbon-items'>{performance_summary_html}</div>"
         "</div>"
         "</div>"
         "<div class='review-analysis-main-row'>"
-        "<div class='chart-card review-analysis-main'>"
+        "<div class='dashboard-section review-analysis-main'>"
         "<div class='review-section-label'>Closed Trade Detail</div>"
         f"<div class='table-scroll'>{round_trip_detail_html}</div>"
         "</div>"
         "</div>"
         "<div class='review-analysis-evidence-grid'>"
-        "<div class='chart-card review-analysis-card'>"
+        "<div class='dashboard-section review-analysis-card'>"
         "<div class='review-section-label'>By Total Leg Count</div>"
         f"<div class='table-scroll'>{leg_count_aggregate_html}</div>"
         "</div>"
-        "<div class='chart-card review-analysis-card'>"
+        "<div class='dashboard-section review-analysis-card'>"
         "<div class='review-section-label'>By Leg Index</div>"
         f"<div class='table-scroll'>{leg_index_aggregate_html}</div>"
         "</div>"
-        "<div class='chart-card review-analysis-card'>"
+        "<div class='dashboard-section review-analysis-card'>"
         "<div class='review-section-label'>Stop Slippage Analysis</div>"
         f"<div class='table-scroll'>{stop_slippage_html}</div>"
-        "</div>"
         "</div>"
         "</div>"
         "</section>"
@@ -68,7 +58,9 @@ def render_dashboard_review_tabs(active_review_view: str, *, account_range_key: 
     links = "".join(
         (
             f'<a class="dashboard-tab{" is-active" if view == active_review_view else ""}" '
-            f'data-dashboard-review-view="{view}" href="{_build_dashboard_room_href(room="review", account_range_key=account_range_key, review_view=view)}">{escape(labels[view])}</a>'
+            f'data-dashboard-review-view="{view}" '
+            f'{"aria-current=\"page\" " if view == active_review_view else ""}'
+            f'href="{_build_dashboard_room_href(room="review", account_range_key=account_range_key, review_view=view)}">{escape(labels[view])}</a>'
         )
         for view in REVIEW_VIEWS
     )
@@ -82,17 +74,14 @@ def render_dashboard_review_tabs(active_review_view: str, *, account_range_key: 
 def render_daily_review_room(*, daily_review_html: str) -> str:
     return (
         '<div class="dashboard-tab-panel" data-dashboard-review-view-content="daily">'
-        "<section class='section-frame' data-collapsible-section='review-daily'>"
+        "<section class='section-frame'>"
         "<div class='section-topbar'>"
         "<div>"
         "<div class='section-header'>每日复盘</div>"
-        "<div class='section-subtitle' style='margin-top:4px;color:var(--fg-muted);font-size:0.72rem;'>UTC+8 08:30 to UTC+8 08:30 trading window.</div>"
+        "<div class='section-subtitle'>UTC+8 08:30 to UTC+8 08:30 trading window</div>"
         "</div>"
-        "<button type='button' class='section-toggle' data-section-toggle='review-daily'>Collapse</button>"
         "</div>"
-        "<div class='dashboard-section section-body'>"
         f"{daily_review_html}"
-        "</div>"
         "</section>"
         "</div>"
     )

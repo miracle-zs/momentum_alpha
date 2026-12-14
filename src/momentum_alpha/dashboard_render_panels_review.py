@@ -136,7 +136,7 @@ def render_daily_review_panel(report: dict | None) -> str:
     replay_values: list[Decimal] = []
     row_impacts: list[Decimal] = []
     affected_trade_count = 0
-    for row in rows_data:
+    for row_index, row in enumerate(rows_data, start=1):
         actual_value = _parse_decimal(row.get("actual_net_pnl"))
         replay_value = _parse_decimal(row.get("counterfactual_net_pnl"))
         if actual_value is not None:
@@ -152,24 +152,44 @@ def render_daily_review_panel(report: dict | None) -> str:
         replayed_add_on_count = int(_parse_numeric(row.get("replayed_add_on_count")) or 0)
         if replayed_add_on_count > 0 or (row_impact is not None and row_impact != 0):
             affected_trade_count += 1
-        warnings_text = ", ".join(str(item) for item in (row.get("warnings") or [])) or "n/a"
-        status_label = "WARN" if warnings_text != "n/a" else "OK"
+        row_warnings = [str(item) for item in (row.get("warnings") or []) if item]
+        warnings_text = ", ".join(row_warnings) or "n/a"
+        status_label = "WARN" if row_warnings else "OK"
         status_class = "warn" if status_label == "WARN" else "ok"
         impact_class = ""
         if row_impact is not None and row_impact > 0:
             impact_class = "daily-review-impact-positive"
         elif row_impact is not None and row_impact < 0:
             impact_class = "daily-review-impact-negative"
+        symbol_label = escape(str(row.get("symbol", "n/a")))
+        if row_warnings:
+            warn_popover_id = f"daily-review-warn-{row_index}"
+            warn_items_html = "".join(
+                f"<li class='detail-popover-item'>{escape(item)}</li>"
+                for item in row_warnings
+            )
+            status_cell_html = (
+                f"<button type='button' class='daily-review-status daily-review-status-warn detail-popover-trigger' "
+                f"popovertarget='{warn_popover_id}' aria-label='View warnings for {symbol_label}' title='{escape(warnings_text)}'>"
+                f"{status_label}<span class='detail-popover-icon' aria-hidden='true'>&#9432;</span>"
+                "</button>"
+                f"<div id='{warn_popover_id}' popover='auto' class='detail-popover'>"
+                f"<div class='detail-popover-title'>{symbol_label} Warnings</div>"
+                f"<ul class='detail-popover-list'>{warn_items_html}</ul>"
+                "</div>"
+            )
+        else:
+            status_cell_html = f"<span class='daily-review-status daily-review-status-{status_class}' title='{escape(warnings_text)}'>{status_label}</span>"
         rows.append(
             "<div class='analytics-row daily-review-row daily-review-grid'>"
             f"<span title='{escape(str(row.get('closed_at', 'n/a')))}'>{escape(_format_datetime_review(row.get('closed_at')))}</span>"
-            f"<span class='analytics-main'><b>{escape(str(row.get('symbol', 'n/a')))}</b></span>"
+            f"<span class='analytics-main'><b>{symbol_label}</b></span>"
             f"<span title='{escape(str(row.get('opened_at', 'n/a')))}'>{escape(_format_datetime_review(row.get('opened_at')))}</span>"
             f"<span>{escape(_format_decimal_metric(actual_value, signed=True))}</span>"
             f"<span>{escape(_format_decimal_metric(replay_value, signed=True))}</span>"
             f"<span class='{impact_class}'>{escape(_format_decimal_metric(row_impact, signed=True))}</span>"
             f"<span>{escape(str(replayed_add_on_count))}</span>"
-            f"<span><span class='daily-review-status daily-review-status-{status_class}' title='{escape(warnings_text)}'>{status_label}</span></span>"
+            f"<span>{status_cell_html}</span>"
             "</div>"
         )
     actual_win_rate = _daily_review_win_rate(actual_values)

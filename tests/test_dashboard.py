@@ -444,8 +444,8 @@ class DashboardTests(unittest.TestCase):
 
         html = render_dashboard_html(self._build_tabbed_snapshot(), use_external_assets=True)
 
-        self.assertIn('href="assets/dashboard.css?v=1"', html)
-        self.assertIn('src="assets/dashboard.js?v=2"', html)
+        self.assertIn('href="assets/dashboard.css?v=2"', html)
+        self.assertIn('src="assets/dashboard.js?v=3"', html)
         self.assertNotIn("<style>", html)
         self.assertNotIn("const ACCOUNT_METRIC_STORAGE_KEY", html)
 
@@ -558,7 +558,7 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn("Closed Trade Detail", live_html)
         self.assertIn("Closed Trade Detail", review_html)
         self.assertIn("TRADE REVIEW SUMMARY", review_html)
-        self.assertIn("High-level read on closed-trade quality before drilling into the ledger.", review_html)
+        self.assertNotIn("High-level read on closed-trade quality before drilling into the ledger.", review_html)
         self.assertIn("By Total Leg Count", review_html)
         self.assertNotIn("Report Date", review_html)
         self.assertNotIn("ACCOUNT METRICS", review_html)
@@ -4260,6 +4260,79 @@ console.log(JSON.stringify(cases));
         self.assertIn("refresh-indicator error", html)
         self.assertIn("setRefreshIndicatorState('error'", html)
         self.assertIn("Unable to refresh", html)
+
+    def test_ui_design_refactor_enforces_disclosures_popovers_hierarchy_and_chart_accuracy(self) -> None:
+        from momentum_alpha.dashboard import render_dashboard_html, render_position_cards
+
+        snapshot = self._build_tabbed_snapshot()
+        snapshot["daily_review_report"] = {
+            "report_date": "2026-04-21",
+            "selected_report_date": "2026-04-21",
+            "available_report_dates": ["2026-04-21"],
+            "trade_count": 1,
+            "actual_total_pnl": "10.00",
+            "counterfactual_total_pnl": "5.00",
+            "replayed_add_on_count": 1,
+            "history_summary": {"report_count": 1, "trade_count": 1},
+            "payload": {
+                "rows": [
+                    {
+                        "symbol": "DRAGUSDT",
+                        "opened_at": "2026-04-20T03:00:00+00:00",
+                        "closed_at": "2026-04-20T04:00:00+00:00",
+                        "actual_net_pnl": "10.00",
+                        "counterfactual_net_pnl": "5.00",
+                        "replayed_add_on_count": 1,
+                        "warnings": ["missing_replay_inputs"],
+                    }
+                ]
+            },
+        }
+        live_html = render_dashboard_html(snapshot, active_room="live")
+        review_html = render_dashboard_html(snapshot, active_room="review")
+        daily_html = render_dashboard_html(snapshot, active_room="review", review_view="daily")
+        system_html = render_dashboard_html(snapshot, active_room="system")
+
+        # Selected-state clarity & single header refresh status
+        self.assertNotIn(".dashboard-tab.is-active { color: var(--fg); }", live_html)
+        self.assertIn('data-dashboard-room="live" aria-current="page"', live_html)
+        self.assertEqual(live_html.count("id='refresh-indicator'"), 1)
+        self.assertNotIn('id="refresh-indicator"', live_html)
+        self.assertIn("Manual refresh", review_html)
+        self.assertIn("<kbd class='shortcut-hint' aria-hidden='true'>R</kbd>", live_html)
+
+        # Explicit disclosure chevrons
+        self.assertIn("disclosure-chevron", live_html)
+        self.assertIn("disclosure-chevron", review_html)
+
+        # Discrete step chart & multi-day axis formatting
+        self.assertIn("step: integerAxis ? 'end' : false", live_html)
+        self.assertIn("spansMultipleDays", live_html)
+
+        # Touch-friendly popovers for position legs & daily review WARN reasons
+        pos_html = render_position_cards(
+            [
+                {
+                    "symbol": "BTCUSDT",
+                    "direction": "LONG",
+                    "total_quantity": "1",
+                    "entry_price": "100",
+                    "stop_price": "95",
+                    "legs": [{"type": "base", "time": "2026-04-20T01:00:00+00:00"}],
+                }
+            ]
+        )
+        self.assertIn("popovertarget='pos-legs-1'", pos_html)
+        self.assertIn("id='pos-legs-1' popover='auto'", pos_html)
+        self.assertIn("popovertarget='daily-review-warn-1'", daily_html)
+        self.assertIn("id='daily-review-warn-1' popover='auto'", daily_html)
+        self.assertIn("missing_replay_inputs", daily_html)
+
+        # System room single diagnostics header & no whole-room collapse clutter
+        self.assertEqual(system_html.count("SYSTEM DIAGNOSTICS"), 1)
+        self.assertNotIn("Watch runtime freshness, warnings, and config state", system_html)
+        self.assertNotIn("data-section-toggle='system'", system_html)
+        self.assertNotIn("data-section-toggle='review'", review_html)
 
     def test_render_dashboard_html_mobile_layout_uses_record_cards_and_scroll_fallbacks(self) -> None:
         from momentum_alpha.dashboard import render_dashboard_html

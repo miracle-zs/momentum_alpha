@@ -332,8 +332,10 @@ def render_dashboard_scripts() -> str:
       const indicator = document.getElementById('refresh-indicator');
       const indicatorText = document.getElementById('refresh-indicator-text');
       if (!indicator || !indicatorText) return;
+      const activeRoom = document.querySelector('[data-dashboard-active-room]')?.dataset.dashboardActiveRoom;
       indicator.classList.toggle('error', state === 'error');
-      indicatorText.textContent = label;
+      indicator.classList.toggle('is-manual', state !== 'error' && activeRoom === 'review');
+      indicatorText.textContent = (state !== 'error' && activeRoom === 'review') ? 'Manual refresh' : label;
     }}
     async function refreshLiveDashboard(range) {{
       const [summaryResponse, timeseriesResponse] = await Promise.all([
@@ -352,16 +354,18 @@ def render_dashboard_scripts() -> str:
       replaceSectionFromDocument(nextDocument, '[data-dashboard-section="status"]');
       replaceSectionFromDocument(nextDocument, '[data-dashboard-section="room-nav"]');
       replaceSectionFromDocument(nextDocument, '[data-dashboard-room-content="live"] .live-risk-band');
-      disposeCoreLiveCharts();
-      replaceSectionFromDocument(nextDocument, '[data-dashboard-room-content="live"] .live-core-lines-band');
+      if (!syncCoreLiveChartsFromDocument(nextDocument)) {{
+        disposeCoreLiveCharts();
+        replaceSectionFromDocument(nextDocument, '[data-dashboard-room-content="live"] .live-core-lines-band');
+        syncCoreLiveChartsFromDocument(nextDocument);
+      }}
       replaceSectionFromDocument(nextDocument, '[data-dashboard-room-content="live"] .live-support-grid');
       restoreOpenLiveSupportCards(openLiveSupportKeys);
-      syncCoreLiveChartsFromDocument(nextDocument);
       accountMetricsData = Array.isArray(timeseries.account) ? timeseries.account : [];
       activeRange = range;
       renderAccountChart();
       bindDashboardControls();
-      setRefreshIndicatorState('ok', 'Auto refresh: 5s');
+      setRefreshIndicatorState('ok', 'Auto refresh 5s');
     }}
     let dashboardRefreshInFlight = false;
     async function refreshDashboard(force = false) {{
@@ -412,7 +416,7 @@ def render_dashboard_scripts() -> str:
         document.querySelectorAll('[data-account-metric]').forEach((node) => node.classList.toggle('active', node.dataset.accountMetric === activeMetric));
         document.querySelectorAll('[data-account-range]').forEach((node) => node.classList.toggle('active', node.dataset.accountRange === activeRange));
         bindDashboardControls();
-        setRefreshIndicatorState('ok', 'Auto refresh: 5s');
+        setRefreshIndicatorState('ok', 'Auto refresh 5s');
       }} catch (e) {{
         console.error(e);
         setRefreshIndicatorState('error', 'Unable to refresh');
@@ -422,6 +426,15 @@ def render_dashboard_scripts() -> str:
         if (refreshButton) refreshButton.classList.remove('is-refreshing');
       }}
     }}
+    document.addEventListener('keydown', (event) => {{
+      if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
+      const target = event.target;
+      if (target && (target.matches('input, textarea, select') || target.isContentEditable)) return;
+      if (event.key === 'r' || event.key === 'R') {{
+        event.preventDefault();
+        refreshDashboard(true);
+      }}
+    }});
     initializeAccountMetrics();
     window.addEventListener('echarts-ready', initializeCoreLiveCharts);
     window.addEventListener('echarts-unavailable', markCoreLiveChartsUnavailable);

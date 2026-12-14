@@ -142,7 +142,7 @@ def _render_round_trip_item(trip: dict, *, mobile: bool = False) -> str:
         return (
             "<details class='round-trip-card'>"
             "<summary class='analytics-card round-trip-card-summary'>"
-            f"<div class='analytics-card-main'><b>{symbol}</b><span>{round_trip_id}</span></div>"
+            f"<div class='analytics-card-main'><span class='round-trip-title-cell'><span class='disclosure-chevron' aria-hidden='true'></span><b>{symbol}</b></span><span>{round_trip_id}</span></div>"
             f"<div class='analytics-card-meta'><span>Open {escape(opened_at)}</span><span>Close {escape(closed_at)}</span><span>Legs {leg_count_display}</span></div>"
             f"<div class='analytics-card-meta'><span>Peak Risk {escape(peak_risk)}</span><span>{exit_reason}</span><span class='{pnl_class}'>{escape(net_pnl_value)}</span></div>"
             f"<div class='analytics-card-meta'><span>Duration {escape(duration)}</span></div>"
@@ -154,7 +154,7 @@ def _render_round_trip_item(trip: dict, *, mobile: bool = False) -> str:
     return (
         "<details class='round-trip-details'>"
         "<summary class='analytics-row round-trip-summary'>"
-        f"<span class='analytics-main'><b>{symbol}</b> · {round_trip_id}</span>"
+        f"<span class='analytics-main round-trip-title-cell'><span class='disclosure-chevron' aria-hidden='true'></span><b>{symbol}</b> · {round_trip_id}</span>"
         f"<span>{escape(opened_at)}</span>"
         f"<span>{escape(closed_at)}</span>"
         f"<span>{leg_count_display}</span>"

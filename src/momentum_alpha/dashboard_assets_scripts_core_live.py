@@ -126,15 +126,24 @@ def render_dashboard_core_live_script() -> str:
         .map((point) => [new Date(point.timestamp).getTime(), point[metric]])
         .filter((pair) => Number.isFinite(pair[0]));
     }
-    function formatCoreLiveTime(value) {
+    function formatCoreLiveTime(value, showDate = false, includeTime = true) {
       const date = new Date(value);
-      const parts = new Intl.DateTimeFormat('zh-CN', {
+      const options = {
         hour12: false,
         timeZone: 'Asia/Shanghai',
-        hour: '2-digit',
-        minute: '2-digit'
-      }).formatToParts(date);
+      };
+      if (showDate) {
+        options.month = '2-digit';
+        options.day = '2-digit';
+      }
+      if (includeTime) {
+        options.hour = '2-digit';
+        options.minute = '2-digit';
+      }
+      const parts = new Intl.DateTimeFormat('zh-CN', options).formatToParts(date);
       const lookup = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+      if (showDate && includeTime) return `${lookup.month}-${lookup.day} ${lookup.hour}:${lookup.minute}`;
+      if (showDate) return `${lookup.month}-${lookup.day}`;
       return `${lookup.hour}:${lookup.minute}`;
     }
     function formatCoreLiveValue(value, integerAxis = false) {
@@ -155,6 +164,9 @@ def render_dashboard_core_live_script() -> str:
       const seriesData = config.seriesData;
       const domain = config.domain;
       const compact = Boolean(config.compact);
+      const domainSpanMs = Array.isArray(domain) && domain.length === 2 ? Math.max(0, domain[1] - domain[0]) : 0;
+      const spansMultipleDays = domainSpanMs > 24 * 60 * 60 * 1000;
+      const showDateOnlyOnAxis = domainSpanMs > 7 * 24 * 60 * 60 * 1000;
       return {
         backgroundColor: 'transparent',
         animation: false,
@@ -168,14 +180,14 @@ def render_dashboard_core_live_script() -> str:
         tooltip: {
           trigger: 'axis',
           confine: true,
-          backgroundColor: 'rgba(8,10,15,0.94)',
-          borderColor: 'rgba(245,210,138,0.24)',
+          backgroundColor: 'rgba(8,10,15,0.96)',
+          borderColor: 'rgba(245,210,138,0.28)',
           textStyle: { color: '#f5f6f8', fontSize: 12 },
           axisPointer: { type: 'line', lineStyle: { color: 'rgba(245,210,138,0.34)' } },
           formatter: (params) => {
             const point = Array.isArray(params) ? params[0] : params;
             if (!point || !point.value) return '';
-            return formatCoreLiveTime(point.value[0]) + '<br/>' + label + ': ' + formatCoreLiveValue(point.value[1], integerAxis);
+            return formatCoreLiveTime(point.value[0], spansMultipleDays, true) + '<br/>' + label + ': ' + formatCoreLiveValue(point.value[1], integerAxis);
           }
         },
         xAxis: {
@@ -189,7 +201,7 @@ def render_dashboard_core_live_script() -> str:
             color: '#9aa3b2',
             fontSize: compact ? 9 : 10,
             hideOverlap: true,
-            formatter: (value) => formatCoreLiveTime(value)
+            formatter: (value) => formatCoreLiveTime(value, spansMultipleDays, !showDateOnlyOnAxis)
           },
           splitNumber: compact ? 3 : 4,
           splitLine: { show: true, lineStyle: { color: 'rgba(100,130,170,0.1)' } }
@@ -211,6 +223,7 @@ def render_dashboard_core_live_script() -> str:
         series: [{
           name: label,
           type: 'line',
+          step: integerAxis ? 'end' : false,
           data: seriesData,
           showSymbol: seriesData.length <= 8 && !compact,
           symbolSize: compact ? 4 : 5,
@@ -343,16 +356,8 @@ def render_dashboard_core_live_script() -> str:
       if (currentContext && nextContext) {
         currentContext.replaceWith(nextContext.cloneNode(true));
       }
-      const summaryNode = getCoreLiveSummaryNode();
-      if (summaryNode) {
-        summaryNode.textContent = 'Loading charts';
-        summaryNode.dataset.coreLiveSummaryState = 'loading';
-      }
       const nextActiveRange = nextBand.querySelector('[data-core-live-range].active')?.dataset.coreLiveRange || getSelectedAccountRange();
       setCoreLiveRangeControls(nextActiveRange);
-      currentBand.querySelectorAll('[data-core-live-chart]').forEach((chartNode) => {
-        setCoreLiveChartState(chartNode, 'loading');
-      });
       return updateCoreLiveChartsFromDocument(document);
     }
     function initializeCoreLiveCharts() {
