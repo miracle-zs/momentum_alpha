@@ -26,6 +26,8 @@ BINANCE_FAPI_BASE_URL = "https://fapi.binance.com"
 BINANCE_TESTNET_FAPI_BASE_URL = "https://testnet.binancefuture.com"
 BINANCE_FSTREAM_WS_URL = "wss://fstream.binance.com/private/ws"
 BINANCE_TESTNET_FSTREAM_WS_URL = "wss://stream.binancefuture.com/ws"
+BINANCE_FSTREAM_MARKET_WS_URL = "wss://fstream.binance.com/market/ws"
+BINANCE_TESTNET_FSTREAM_MARKET_WS_URL = "wss://stream.binancefuture.com/market/ws"
 _RETRYABLE_HTTP_STATUS_CODES = {418, 429, 500, 502, 503, 504}
 _BAN_UNTIL_RE = re.compile(r"banned until (\d+)", re.IGNORECASE)
 

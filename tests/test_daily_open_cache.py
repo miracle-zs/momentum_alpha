@@ -122,7 +122,11 @@ class DailyOpenCacheTests(unittest.TestCase):
                 self.stopped = True
                 return True
 
+        urls = []
+        logs: list[str] = []
+
         def runner(**kwargs):
+            urls.append(kwargs["url"])
             for message in messages:
                 kwargs["on_message"](message)
 
@@ -131,9 +135,13 @@ class DailyOpenCacheTests(unittest.TestCase):
             on_update=updates.append,
             now_provider=lambda: datetime(2026, 8, 23, 23, 58, tzinfo=timezone.utc),
             websocket_runner=runner,
+            logger=logs.append,
         )
         stream.run_forever(stop_event=StopEvent())
 
+        self.assertEqual(urls, ["wss://fstream.binance.com/market/ws"])
+        self.assertEqual(len(logs), 1)
+        self.assertIn("event=first-daily-open trading_day=2026-08-24", logs[0])
         self.assertEqual(len(updates), 1)
         self.assertEqual(updates[0].open_price, Decimal("101"))
 

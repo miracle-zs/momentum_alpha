@@ -7,11 +7,12 @@ import json
 import threading
 from typing import Any, Callable
 
+from momentum_alpha.binance_client import BINANCE_FSTREAM_MARKET_WS_URL, BINANCE_TESTNET_FSTREAM_MARKET_WS_URL
 from momentum_alpha.structured_log import emit_structured_log
 
 
-BINANCE_FSTREAM_MINI_TICKER_WS_URL = "wss://fstream.binance.com/ws/!miniTicker@arr"
-BINANCE_TESTNET_FSTREAM_MINI_TICKER_WS_URL = "wss://stream.binancefuture.com/ws/!miniTicker@arr"
+BINANCE_FSTREAM_MINI_TICKER_WS_URL = f"{BINANCE_FSTREAM_MARKET_WS_URL}/!miniTicker@arr"
+BINANCE_TESTNET_FSTREAM_MINI_TICKER_WS_URL = f"{BINANCE_TESTNET_FSTREAM_MARKET_WS_URL}/!miniTicker@arr"
 
 
 @dataclass(frozen=True)
@@ -155,7 +156,8 @@ class MiniTickerStream:
             else BINANCE_FSTREAM_MINI_TICKER_WS_URL
         )
 
-        def _on_message(raw_message: Any) -> None:
+        def _on_message(raw_message: object) -> None:
+            nonlocal first_batch
             try:
                 payload = json.loads(raw_message) if isinstance(raw_message, (str, bytes)) else raw_message
             except (TypeError, ValueError):
@@ -163,10 +165,14 @@ class MiniTickerStream:
             updates = parse_mini_ticker_updates(payload)
             if updates:
                 self.on_updates(updates)
+                if first_batch:
+                    self._log("first-batch", updates=len(updates))
+                    first_batch = False
 
         runner = self.websocket_runner or _default_mini_ticker_websocket_runner
 
         while not stop_event.is_set():
+            first_batch = True
             try:
                 self._log("connecting", url=url)
                 runner(

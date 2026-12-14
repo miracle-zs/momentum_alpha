@@ -14,6 +14,29 @@ if str(SRC) not in sys.path:
 
 
 class MarketDataTests(unittest.TestCase):
+    def test_mini_ticker_uses_market_route_on_both_networks(self) -> None:
+        from threading import Event
+        from momentum_alpha.market_data_ticker_stream import MiniTickerStream
+
+        for testnet, host in [(False, "fstream.binance.com"), (True, "stream.binancefuture.com")]:
+            with self.subTest(testnet=testnet):
+                urls = []
+                updates = []
+                logs: list[str] = []
+
+                def runner(*, url, on_message, stop_event, logger):
+                    urls.append(url)
+                    stop_event.set()
+                    on_message([{"e": "24hrMiniTicker", "s": "BTCUSDT", "c": "101", "E": 1787529601000}])
+
+                stream = MiniTickerStream(
+                    on_updates=updates.extend, testnet=testnet, websocket_runner=runner, logger=logs.append,
+                )
+                stream.run_forever(stop_event=Event())
+                self.assertEqual(urls, [f"wss://{host}/market/ws/!miniTicker@arr"])
+                self.assertEqual([u.close_price for u in updates], [Decimal("101")])
+                self.assertIn("event=first-batch updates=1", logs[-1])
+
     def test_prefetched_batch_only_refetches_missing_held_symbol(self) -> None:
         from unittest.mock import Mock
         from momentum_alpha.market_data import LiveMarketDataCache

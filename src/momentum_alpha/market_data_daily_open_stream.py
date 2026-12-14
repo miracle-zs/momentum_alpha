@@ -6,11 +6,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
+from momentum_alpha.binance_client import BINANCE_FSTREAM_MARKET_WS_URL, BINANCE_TESTNET_FSTREAM_MARKET_WS_URL
 from momentum_alpha.structured_log import emit_structured_log
-
-
-BINANCE_FSTREAM_MARKET_WS_URL = "wss://fstream.binance.com/ws"
-BINANCE_TESTNET_FSTREAM_MARKET_WS_URL = "wss://stream.binancefuture.com/ws"
 
 
 @dataclass(frozen=True)
@@ -121,6 +118,8 @@ class DailyOpenKlineStream:
                 if update.trading_day != deadline.date():
                     return
                 self.on_update(update)
+                if not seen:
+                    self._log("first-daily-open", trading_day=update.trading_day.isoformat())
                 seen.add(update.symbol.lower())
                 if len(seen) >= len(normalized_symbols):
                     cycle_stop.set()
