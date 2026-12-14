@@ -247,7 +247,9 @@ def render_dashboard_document(
     review_view: str | None = None,
     account_range_key: str = "1D",
     use_external_assets: bool = False,
+    trade_page: int | None = None,
 ) -> str:
+    room = normalize_dashboard_room(active_room if active_room is not None else active_tab)
     scripts = (
         f'  <script src="{DASHBOARD_JS_ASSET_PATH}" defer></script>\n</body>\n</html>'
         if use_external_assets
@@ -256,8 +258,8 @@ def render_dashboard_document(
     return (
         "<!doctype html>\n"
         '<html lang="zh-CN">\n'
-        f"{render_dashboard_head(external_stylesheet=use_external_assets)}\n"
-        f"{render_dashboard_body(snapshot, strategy_config=strategy_config, active_room=active_room, active_tab=active_tab, review_view=review_view, account_range_key=account_range_key)}"
+        f"{render_dashboard_head(external_stylesheet=use_external_assets, include_charts=room == 'live')}\n"
+        f"{render_dashboard_body(snapshot, strategy_config=strategy_config, active_room=active_room, active_tab=active_tab, review_view=review_view, account_range_key=account_range_key, trade_page=trade_page)}"
         f"{scripts}"
     )
 
@@ -269,6 +271,7 @@ def render_dashboard_body(
     active_tab: str | None = None,
     review_view: str | None = None,
     account_range_key: str = "1D",
+    trade_page: int | None = None,
 ) -> str:
     active_room = normalize_dashboard_room(active_room if active_room is not None else active_tab)
     review_view = normalize_review_view(review_view)
@@ -462,7 +465,28 @@ def render_dashboard_body(
             )
             recent_stop_exit_summaries = snapshot.get("recent_stop_exit_summaries") or []
             recent_trade_round_trips = snapshot.get("recent_trade_round_trips") or []
-            closed_trades_html = render_closed_trades_table(recent_trade_round_trips)
+            # Only the browser detail table is paged. Metrics and exports use every trade.
+            detail_rows = recent_trade_round_trips
+            pager = ""
+            page_size = 50
+            if trade_page is not None and len(detail_rows) > page_size:
+                pages = (len(detail_rows) + page_size - 1) // page_size
+                page = min(max(1, trade_page), pages)
+                detail_rows = detail_rows[(page - 1) * page_size:page * page_size]
+                links = []
+                for number in sorted({1, page - 1, page, page + 1, pages}):
+                    if not 1 <= number <= pages:
+                        continue
+                    if number == page:
+                        links.append(f'<span class="dashboard-tab is-active" aria-current="page">{page}</span>')
+                    else:
+                        href = _build_dashboard_room_href(
+                            room="review", account_range_key=account_range_key, review_view=review_view,
+                            extra_query={"trade_page": str(number)},
+                        )
+                        links.append(f'<a class="dashboard-tab" href="{escape(href)}#trades">{number}</a>')
+                pager = '<nav id="trades" aria-label="Closed trade pages">' + "".join(links) + "</nav>"
+            closed_trades_html = pager + render_closed_trades_table(detail_rows)
             leg_count_aggregate_html = render_trade_leg_count_aggregate_table(build_trade_leg_count_aggregates(recent_trade_round_trips))
             leg_index_aggregate_html = render_trade_leg_index_aggregate_table(build_trade_leg_index_aggregates(recent_trade_round_trips))
             stop_slippage_html = render_stop_slippage_table(recent_stop_exit_summaries)
@@ -572,6 +596,7 @@ def render_dashboard_html(
     review_view: str | None = None,
     account_range_key: str = "1D",
     use_external_assets: bool = False,
+    trade_page: int | None = None,
 ) -> str:
     return render_dashboard_document(
         snapshot,
@@ -581,4 +606,5 @@ def render_dashboard_html(
         review_view=review_view,
         account_range_key=account_range_key,
         use_external_assets=use_external_assets,
+        trade_page=trade_page,
     )

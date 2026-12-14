@@ -10,3 +10,6 @@ live = ["websocket-client>=1.8.0"]
 
 [tool.unittest]
 start-directory = "tests"
+
+[tool.setuptools.package-data]
+momentum_alpha = ["vendor/echarts-5.6.0/*"]

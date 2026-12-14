@@ -445,11 +445,13 @@ class DashboardTests(unittest.TestCase):
         html = render_dashboard_html(self._build_tabbed_snapshot(), use_external_assets=True)
 
         self.assertIn('href="assets/dashboard.css?v=2"', html)
-        self.assertIn('src="assets/dashboard.js?v=3"', html)
+        self.assertIn('src="assets/dashboard.js?v=4"', html)
+        self.assertIn('src="assets/echarts-5.6.0.min.js"', html)
+        self.assertNotIn("cdnjs.cloudflare.com", html)
         self.assertNotIn("<style>", html)
         self.assertNotIn("const ACCOUNT_METRIC_STORAGE_KEY", html)
 
-    def test_dashboard_scripts_refresh_with_summary_and_timeseries_json(self) -> None:
+    def test_dashboard_refresh_uses_embedded_live_timeline(self) -> None:
         from momentum_alpha.dashboard import render_dashboard_scripts
 
         scripts = render_dashboard_scripts()
@@ -457,7 +459,12 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("/api/dashboard/summary", scripts)
         self.assertIn("/api/dashboard/timeseries", scripts)
         self.assertIn("live=1", scripts)
-        self.assertIn("Promise.all", scripts)
+        refresh = scripts.split("async function refreshLiveDashboard", 1)[1].split("let dashboardRefreshInFlight", 1)[0]
+        self.assertEqual(refresh.count("fetch("), 1)
+        self.assertIn("summary.live_html", refresh)
+        self.assertNotIn("timeseries", refresh)
+        self.assertIn("if (!force && document.hidden) return;", scripts)
+        self.assertIn("visibilitychange", scripts)
         self.assertNotIn("fetch(currentUrl", scripts)
 
     def test_render_dashboard_html_performance_shows_margin_usage_summary_cards(self) -> None:
@@ -3132,6 +3139,30 @@ console.log(JSON.stringify(cases));
         self.assertNotIn("EVENT SOURCES", system_html)
         self.assertNotIn("Primary Source", system_html)
         self.assertIn("RECENT EVENTS", system_html)
+
+    def test_review_pagination_keeps_full_metrics_and_all_trade_details(self) -> None:
+        from momentum_alpha.dashboard import render_dashboard_html
+
+        snapshot = self._build_tabbed_snapshot()
+        trade = snapshot["recent_trade_round_trips"][0]
+        snapshot["recent_trade_round_trips"] = [
+            dict(trade, symbol=f"PAIR{i:03}", round_trip_id=f"PAIR{i:03}:1") for i in range(101)
+        ]
+        pages = [
+            render_dashboard_html(snapshot, active_room="review", trade_page=n, use_external_assets=True)
+            for n in (1, 2, 999)
+        ]
+        for index, html in enumerate(pages):
+            self.assertIn("Closed Trades</div><div class='review-summary-ribbon-value'>101</div>", html)
+            self.assertIn(f'aria-current="page">{index + 1}</span>', html)
+            self.assertNotIn("echarts.min.js", html)
+            self.assertEqual(html.count("class='round-trip-details'"), [50, 50, 1][index])
+            self.assertEqual(html.count("class='round-trip-card'"), [50, 50, 1][index])
+        self.assertIn("trade_page=2#trades", pages[0])
+        for i in range(101):
+            self.assertEqual([p for p, html in enumerate(pages) if f"PAIR{i:03}" in html], [i // 50])
+        self.assertEqual(render_dashboard_html(snapshot, active_room="review").count("class='round-trip-details'"), 101)
+        self.assertIn('crossorigin="anonymous" async', render_dashboard_html(snapshot, active_room="live"))
 
     def test_render_dashboard_review_summary_trade_count_matches_closed_trade_detail_scope(self) -> None:
         from momentum_alpha.dashboard import render_dashboard_html

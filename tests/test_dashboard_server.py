@@ -98,6 +98,21 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn(("Content-Type", "text/css; charset=utf-8"), headers)
         self.assertIn(("Cache-Control", "public, max-age=31536000, immutable"), headers)
         self.assertIn(".app", handler.wfile.getvalue().decode("utf-8"))
+
+        import base64
+        import gzip
+        import hashlib
+        from momentum_alpha.dashboard_assets_head import ECHARTS_ASSET_ROUTE, ECHARTS_CDNJS_INTEGRITY
+
+        handler.path = ECHARTS_ASSET_ROUTE
+        handler.headers = {"Accept-Encoding": "gzip"}
+        handler.wfile = BytesIO()
+        headers.clear()
+        handler.do_GET()
+        self.assertIn(("Content-Encoding", "gzip"), headers)
+        self.assertIn(("Cache-Control", "public, max-age=31536000, immutable"), headers)
+        digest = hashlib.sha512(gzip.decompress(handler.wfile.getvalue())).digest()
+        self.assertEqual("sha512-" + base64.b64encode(digest).decode(), ECHARTS_CDNJS_INTEGRITY)
         load_snapshot.assert_not_called()
 
     def test_dashboard_snapshot_cache_reuses_and_invalidates_entries(self) -> None:
@@ -181,6 +196,32 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(load_snapshot.call_count, 1)
         self.assertEqual(render_html.call_count, 1)
         self.assertTrue(render_html.call_args.kwargs["use_external_assets"])
+
+    def test_review_page_cache_separates_html_and_reuses_full_snapshot(self) -> None:
+        from unittest.mock import MagicMock
+        from momentum_alpha import dashboard_server
+
+        server = MagicMock()
+        with (
+            TemporaryDirectory() as tmpdir,
+            patch.object(dashboard_server, "load_dashboard_snapshot", return_value={}) as loader,
+            patch.object(dashboard_server, "render_dashboard_html", side_effect=lambda snapshot, **kw: str(kw["trade_page"])) as render,
+        ):
+            dashboard_server.run_dashboard_server(
+                host="127.0.0.1", port=8080, runtime_db_file=Path(tmpdir) / "runtime.db", server_factory=server,
+            )
+            handler_class = server.call_args.args[1]
+            handler = handler_class.__new__(handler_class)
+            handler.send_response = MagicMock()
+            handler.send_header = MagicMock()
+            handler.end_headers = MagicMock()
+            for page, expected in (("1", b"1"), ("2", b"2"), ("invalid", b"1")):
+                handler.path = f"/?room=review&trade_page={page}"
+                handler.wfile = BytesIO()
+                handler.do_GET()
+                self.assertEqual(handler.wfile.getvalue(), expected)
+            self.assertEqual(loader.call_count, 1)
+            self.assertEqual(render.call_count, 2)
 
     def test_live_summary_api_uses_lightweight_snapshot_loader(self) -> None:
         from momentum_alpha import dashboard_server

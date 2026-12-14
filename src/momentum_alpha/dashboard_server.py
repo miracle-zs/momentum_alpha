@@ -16,6 +16,7 @@ from momentum_alpha.dashboard_assets import (
     render_dashboard_script_asset,
     render_dashboard_stylesheet,
 )
+from momentum_alpha.dashboard_assets_head import ECHARTS_ASSET_ROUTE
 from momentum_alpha.dashboard import (
     build_dashboard_response_json,
     build_dashboard_summary_payload,
@@ -138,7 +139,13 @@ def run_dashboard_server(
     server_factory = server_factory or _DashboardHTTPServer
     css_bytes = render_dashboard_stylesheet().encode("utf-8")
     js_bytes = render_dashboard_script_asset().encode("utf-8")
+    echarts = (Path(__file__).parent / "vendor" / "echarts-5.6.0" / "echarts.min.js").read_bytes()
     static_assets = {
+        ECHARTS_ASSET_ROUTE: (
+            echarts,
+            _compress_if_beneficial(echarts),
+            "application/javascript; charset=utf-8",
+        ),
         DASHBOARD_CSS_ASSET_ROUTE: (
             css_bytes,
             _compress_if_beneficial(css_bytes),
@@ -336,8 +343,12 @@ def run_dashboard_server(
                 )
                 return
             if parsed_url.path == "/":
+                trade_page = None
+                if active_room == "review" and review_view == "overview":
+                    page = query_params.get("trade_page", ["1"])[0]
+                    trade_page = max(1, int(page)) if page.isdecimal() and len(page) <= 9 else 1
                 raw_body, gzip_body = response_body_cache.get_or_build(
-                    key=(parsed_url.path, *cache_key),
+                    key=(parsed_url.path, *cache_key, trade_page),
                     snapshot=snapshot,
                     builder=lambda: render_dashboard_html(
                         snapshot,
@@ -345,6 +356,7 @@ def run_dashboard_server(
                         review_view=review_view,
                         account_range_key=account_range_key,
                         use_external_assets=True,
+                        trade_page=trade_page,
                     ).encode("utf-8"),
                 )
                 self._send_bytes(

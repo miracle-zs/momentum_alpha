@@ -4,23 +4,26 @@ from functools import lru_cache
 
 from .dashboard_assets_styles import render_dashboard_styles
 
+ECHARTS_ASSET_ROUTE = "/assets/echarts-5.6.0.min.js"
 ECHARTS_CDNJS_URL = "https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"
 ECHARTS_CDNJS_INTEGRITY = "sha512-XSmbX3mhrD2ix5fXPTRQb2FwK22sRMVQTpBP2ac8hX7Dh/605hA2QDegVWiAvZPiXIxOV0CbkmUjGionDpbCmw=="
 ECHARTS_JSDELIVR_URL = "https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js"
 DASHBOARD_CSS_ASSET_PATH = "assets/dashboard.css?v=2"
 DASHBOARD_CSS_ASSET_ROUTE = "/assets/dashboard.css"
-DASHBOARD_JS_ASSET_PATH = "assets/dashboard.js?v=3"
+DASHBOARD_JS_ASSET_PATH = "assets/dashboard.js?v=4"
 DASHBOARD_JS_ASSET_ROUTE = "/assets/dashboard.js"
 
 
-@lru_cache(maxsize=2)
-def render_dashboard_head(*, external_stylesheet: bool = False) -> str:
+@lru_cache(maxsize=4)
+def render_dashboard_head(*, external_stylesheet: bool = False, include_charts: bool = True) -> str:
     head = f"""<head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Momentum Alpha | 交易监控面板</title>
-  <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
-  <script>
+"""
+    if include_charts:
+        source = ECHARTS_ASSET_ROUTE.lstrip("/") if external_stylesheet else ECHARTS_CDNJS_URL
+        head += f"""  <script>
     window.__loadFallbackECharts = function () {{
       if (window.echarts) {{
         window.dispatchEvent(new Event('echarts-ready'));
@@ -40,8 +43,9 @@ def render_dashboard_head(*, external_stylesheet: bool = False) -> str:
       document.head.appendChild(fallback);
     }};
   </script>
-  <script src="{ECHARTS_CDNJS_URL}" integrity="{ECHARTS_CDNJS_INTEGRITY}" crossorigin="anonymous" defer onload="window.dispatchEvent(new Event('echarts-ready'))" onerror="window.__loadFallbackECharts()"></script>
-    <style>
+  <script src="{source}" integrity="{ECHARTS_CDNJS_INTEGRITY}" crossorigin="anonymous" async onload="window.dispatchEvent(new Event('echarts-ready'))" onerror="window.__loadFallbackECharts()"></script>
+"""
+    head += f"""    <style>
     :root {{
       --bg-deep: #050507;
       --bg: #0b0d12;

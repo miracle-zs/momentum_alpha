@@ -259,6 +259,7 @@ def render_dashboard_scripts() -> str:
       }}
     }}
     function initializeAccountMetrics() {{
+      if (!document.getElementById('account-metrics-json')) return;
       accountMetricsData = getAccountMetricsData();
       if (!Array.isArray(accountMetricsData)) return;
       activeMetric = localStorage.getItem(ACCOUNT_METRIC_STORAGE_KEY) || 'equity';
@@ -338,17 +339,10 @@ def render_dashboard_scripts() -> str:
       indicatorText.textContent = (state !== 'error' && activeRoom === 'review') ? 'Manual refresh' : label;
     }}
     async function refreshLiveDashboard(range) {{
-      const [summaryResponse, timeseriesResponse] = await Promise.all([
-        fetch(buildDashboardApiUrl('/api/dashboard/summary', range, true), {{ cache: 'no-store' }}),
-        fetch(buildDashboardApiUrl('/api/dashboard/timeseries', range, true), {{ cache: 'no-store' }}),
-      ]);
-      if (!summaryResponse.ok || !timeseriesResponse.ok) {{
-        throw new Error(`live dashboard refresh failed: ${{summaryResponse.status}}/${{timeseriesResponse.status}}`);
-      }}
-      const [summary, timeseries] = await Promise.all([
-        summaryResponse.json(),
-        timeseriesResponse.json(),
-      ]);
+      // live_html embeds the complete core chart timeline.
+      const response = await fetch(buildDashboardApiUrl('/api/dashboard/summary', range, true), {{ cache: 'no-store' }});
+      if (!response.ok) throw new Error(`live dashboard refresh failed: ${{response.status}}`);
+      const summary = await response.json();
       const nextDocument = new DOMParser().parseFromString(summary.live_html || '', 'text/html');
       const openLiveSupportKeys = getOpenLiveSupportKeys();
       replaceSectionFromDocument(nextDocument, '[data-dashboard-section="status"]');
@@ -361,9 +355,7 @@ def render_dashboard_scripts() -> str:
       }}
       replaceSectionFromDocument(nextDocument, '[data-dashboard-room-content="live"] .live-support-grid');
       restoreOpenLiveSupportCards(openLiveSupportKeys);
-      accountMetricsData = Array.isArray(timeseries.account) ? timeseries.account : [];
       activeRange = range;
-      renderAccountChart();
       bindDashboardControls();
       setRefreshIndicatorState('ok', 'Auto refresh 5s');
     }}
@@ -372,6 +364,7 @@ def render_dashboard_scripts() -> str:
       const refreshButton = document.getElementById('manual-refresh-button');
       const activeRoom = document.querySelector('[data-dashboard-active-room]')?.dataset.dashboardActiveRoom;
       if (!force && activeRoom === 'review') return;
+      if (!force && document.hidden) return;
       if (dashboardRefreshInFlight) return;
       dashboardRefreshInFlight = true;
       try {{
@@ -390,31 +383,10 @@ def render_dashboard_scripts() -> str:
         const nextDocument = new DOMParser().parseFromString(html, 'text/html');
         replaceSectionFromDocument(nextDocument, '[data-dashboard-section="status"]');
         replaceSectionFromDocument(nextDocument, '[data-dashboard-section="room-nav"]');
-        if (activeRoom === 'live') {{
-          const openLiveSupportKeys = getOpenLiveSupportKeys();
-          replaceSectionFromDocument(nextDocument, '[data-dashboard-room-content="live"] .live-risk-band');
-          replaceSectionFromDocument(nextDocument, '[data-dashboard-room-content="live"] .live-support-grid');
-          restoreOpenLiveSupportCards(openLiveSupportKeys);
-          syncCoreLiveChartsFromDocument(nextDocument);
-        }} else {{
-          replaceSectionFromDocument(nextDocument, '[data-dashboard-active-room]');
-        }}
+        replaceSectionFromDocument(nextDocument, '[data-dashboard-active-room]');
         const nextTitle = nextDocument.querySelector('title');
         if (nextTitle) document.title = nextTitle.textContent || document.title;
-        // Preserve user-selected range on refresh
-        activeMetric = localStorage.getItem(ACCOUNT_METRIC_STORAGE_KEY) || 'equity';
-        activeRange = getSelectedAccountRange();
-        if (activeRange === '1D') {{
-          // Reload from DOM for default range
-          accountMetricsData = getAccountMetricsData();
-          renderAccountChart();
-        }} else {{
-          // Reload via API for custom range
-          await loadAccountRange(activeRange);
-        }}
-        // Update button states
-        document.querySelectorAll('[data-account-metric]').forEach((node) => node.classList.toggle('active', node.dataset.accountMetric === activeMetric));
-        document.querySelectorAll('[data-account-range]').forEach((node) => node.classList.toggle('active', node.dataset.accountRange === activeRange));
+        initializeAccountMetrics();
         bindDashboardControls();
         setRefreshIndicatorState('ok', 'Auto refresh 5s');
       }} catch (e) {{
@@ -440,6 +412,9 @@ def render_dashboard_scripts() -> str:
     window.addEventListener('echarts-unavailable', markCoreLiveChartsUnavailable);
     initializeCoreLiveCharts();
     bindDashboardControls();
+    document.addEventListener('visibilitychange', () => {{
+      if (!document.hidden) refreshDashboard(false);
+    }});
     setInterval(() => refreshDashboard(false), 5000);
   </script>
 </body>
