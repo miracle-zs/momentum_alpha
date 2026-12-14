@@ -87,6 +87,12 @@ class BinanceHttpError(HTTPError):
         )
         self.status_code = http_error.code
         self.response_body = response_body
+        # Gateways can return plain text. Keep the original HTTP error in that case.
+        try:
+            payload = json.loads(response_body)
+        except json.JSONDecodeError:
+            payload = None
+        self.error_payload: dict[str, object] = payload if isinstance(payload, dict) else {}
         self.request_method = request_method
         self.request_url = request_url
 
@@ -424,6 +430,7 @@ class BinanceRestClient:
         elif not retry_delays and method in {"GET", "DELETE"}:
             retry_delays = self.read_retry_delays
         attempts = len(retry_delays) + 1
+        timestamp_retried = False
         for attempt in range(attempts):
             attempt_request = request if attempt == 0 or request.refresh is None else request.refresh()
             raw_request = Request(
@@ -458,7 +465,22 @@ class BinanceRestClient:
                 if exc.fp is not None:
                     response_body = exc.fp.read().decode("utf-8", errors="replace")
                 elapsed_ms = int((time.perf_counter() - attempt_started_at) * 1000)
-                if exc.code in _RETRYABLE_HTTP_STATUS_CODES and attempt < len(retry_delays):
+                error = BinanceHttpError(
+                    exc,
+                    response_body,
+                    request_method=attempt_request.method,
+                    request_url=attempt_request.url,
+                )
+                retry_timestamp = (
+                    method == "GET"
+                    and request.refresh is not None
+                    and not timestamp_retried
+                    and exc.code == 400
+                    and error.error_payload.get("code") == -1021
+                )
+                if attempt < len(retry_delays) and (retry_timestamp or exc.code in _RETRYABLE_HTTP_STATUS_CODES):
+                    if retry_timestamp:
+                        timestamp_retried = True
                     sleep_seconds = retry_delays[attempt]
                     if exc.code in {418, 429}:
                         sleep_seconds = _retry_sleep_seconds(
@@ -494,12 +516,7 @@ class BinanceRestClient:
                     status_code=exc.code,
                     response_body=response_body,
                 )
-                raise BinanceHttpError(
-                    exc,
-                    response_body,
-                    request_method=attempt_request.method,
-                    request_url=attempt_request.url,
-                ) from exc
+                raise error from exc
             except (URLError, TimeoutError) as exc:
                 elapsed_ms = int((time.perf_counter() - attempt_started_at) * 1000)
                 if attempt >= len(retry_delays):

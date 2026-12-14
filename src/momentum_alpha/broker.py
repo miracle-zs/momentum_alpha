@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -25,16 +24,6 @@ def _build_replacement_stop_client_order_id(symbol: str, *, now: datetime | None
     return f"ma_{timestamp_token}_{symbol_token}_r00s"
 
 
-def _is_order_not_found_error(exc: Exception) -> bool:
-    if not isinstance(exc, BinanceHttpError):
-        return False
-    try:
-        payload = json.loads(exc.response_body or "{}")
-    except json.JSONDecodeError:
-        return False
-    return payload.get("code") == -2013
-
-
 def _is_transient_entry_error(exc: Exception) -> bool:
     if isinstance(exc, (URLError, TimeoutError)):
         return True
@@ -49,14 +38,9 @@ def _is_rate_limit_error(exc: Exception) -> bool:
 
 def _classify_binance_error(exc: Exception) -> tuple[int | None, str | None]:
     if isinstance(exc, BinanceHttpError):
-        try:
-            payload = json.loads(exc.response_body or "{}")
-            code = payload.get("code")
-            msg = payload.get("msg")
-            if code is not None:
-                return int(code), str(msg or "")
-        except (json.JSONDecodeError, TypeError, ValueError):
-            pass
+        code = exc.error_payload.get("code")
+        if isinstance(code, int) or (isinstance(code, str) and code.removeprefix("-").isdecimal()):
+            return int(code), str(exc.error_payload.get("msg") or "")
     err_str = str(exc).lower()
     if "margin is insufficient" in err_str or "-2019" in err_str:
         return -2019, "INSUFFICIENT_MARGIN"
@@ -325,7 +309,7 @@ class BinanceBroker:
         except Exception as exc:
             if _is_rate_limit_error(exc):
                 raise
-            if _is_order_not_found_error(exc):
+            if isinstance(exc, BinanceHttpError) and exc.error_payload.get("code") == -2013:
                 return _EntryOrderLookup(state=_ENTRY_ORDER_NOT_FOUND)
             logger.warning(f"entry order status lookup failed for {symbol}: {exc}")
             return _EntryOrderLookup(state=_ENTRY_ORDER_UNKNOWN, reason=str(exc))
@@ -380,21 +364,25 @@ class BinanceBroker:
                 symbol, quantity, stop_price, position_side = replacement
             try:
                 open_orders = self.client.fetch_open_algo_orders(symbol=symbol)
-            except Exception as exc:
+                exchange_symbol = self._exchange_symbol_for_replacement(symbol)
+            except (URLError, TimeoutError) as exc:
                 if _is_rate_limit_error(exc):
                     self.last_rate_limit_error = exc
-                    self.last_stop_replacement_failures.append(
-                        {
-                            "symbol": symbol,
-                            "quantity": quantity,
-                            "stop_price": stop_price,
-                            "message": str(exc),
-                            "status": "STOP_REPLACEMENT_RATE_LIMIT",
-                        }
-                    )
+                    status = "STOP_REPLACEMENT_RATE_LIMIT"
                     logger.warning(f"replacement stop lookup rate limited for {symbol}: {exc}")
-                    break
-                raise
+                else:
+                    status = "STOP_REPLACEMENT_LOOKUP_FAILED"
+                    logger.error(f"replacement stop lookup failed for {symbol}: {exc}")
+                self.last_stop_replacement_failures.append(
+                    {
+                        "symbol": symbol,
+                        "quantity": quantity,
+                        "stop_price": stop_price,
+                        "message": str(exc),
+                        "status": status,
+                    }
+                )
+                break
             strategy_stop_orders = []
             for order in open_orders:
                 order_type = order.get("type") or order.get("orderType")
@@ -402,23 +390,6 @@ class BinanceBroker:
                 if order_type == "STOP_MARKET" and is_strategy_client_order_id(client_algo_id):
                     strategy_stop_orders.append(order)
             client_order_id = _build_replacement_stop_client_order_id(symbol)
-            try:
-                exchange_symbol = self._exchange_symbol_for_replacement(symbol)
-            except Exception as exc:
-                if _is_rate_limit_error(exc):
-                    self.last_rate_limit_error = exc
-                    self.last_stop_replacement_failures.append(
-                        {
-                            "symbol": symbol,
-                            "quantity": quantity,
-                            "stop_price": stop_price,
-                            "message": str(exc),
-                            "status": "STOP_REPLACEMENT_RATE_LIMIT",
-                        }
-                    )
-                    logger.warning(f"exchange rules lookup rate limited for {symbol}: {exc}")
-                    break
-                raise
             if exchange_symbol is None:
                 order_params = {
                     "symbol": symbol,

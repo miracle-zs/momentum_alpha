@@ -4,7 +4,7 @@ from pathlib import Path
 import json
 from io import BytesIO
 from urllib.error import HTTPError, URLError
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +14,57 @@ if str(SRC) not in sys.path:
 
 
 class BinanceClientTests(unittest.TestCase):
+    def test_expired_signed_query_is_signed_again_before_retry(self) -> None:
+        from urllib.parse import parse_qs, urlsplit
+        from momentum_alpha.binance_client import BinanceRestClient, sign_query
+
+        opener = Mock(side_effect=[
+            HTTPError("https://example.test", 400, "Bad Request", {}, BytesIO(b'{"code":-1021}')),
+            BytesIO(b'[{"algoId":7}]'),
+        ])
+        sleeps = []
+        client = BinanceRestClient(
+            api_key="key", api_secret="secret", opener=opener, sleep_fn=sleeps.append, logger=lambda line: None,
+        )
+        with patch("momentum_alpha.binance_client.time.time", side_effect=[1700000000, 1700000006]):
+            self.assertEqual(client.fetch_open_algo_orders(symbol="BTCUSDT"), [{"algoId": 7}])
+        self.assertEqual(sleeps, [0.5])
+        self.assertEqual(opener.call_count, 2)
+        for call, timestamp in zip(opener.call_args_list, ("1700000000000", "1700000006000"), strict=True):
+            query, signature = urlsplit(call.args[0].full_url).query.split("&signature=")
+            self.assertEqual(parse_qs(query), {"symbol": ["BTCUSDT"], "timestamp": [timestamp]})
+            self.assertEqual(signature, sign_query(secret="secret", query=query))
+
+    def test_timestamp_retry_is_bounded_and_excludes_writes_and_fixed_timestamps(self) -> None:
+        from momentum_alpha.binance_client import BinanceHttpError, BinanceRestClient
+
+        expired = b'{"code":-1021}'
+        for method, timestamp, body, delays, attempts in [
+            ("GET", None, expired, (0, 0), 2),
+            ("GET", None, expired, (), 1),
+            ("GET", 1700000000000, expired, (0, 0), 1),
+            ("GET", None, b'{"code":-2013,"msg":"-1021"}', (0, 0), 1),
+            ("GET", None, b"Bad Request", (0, 0), 1),
+            ("POST", None, expired, (0, 0), 1),
+            ("DELETE", None, expired, (0, 0), 1),
+            ("PUT", None, expired, (0, 0), 1),
+        ]:
+            with self.subTest(method=method, timestamp=timestamp, body=body, delays=delays):
+                opener = Mock(side_effect=[
+                    HTTPError("https://example.test", 400, "Bad Request", {}, BytesIO(body)) for _ in range(3)
+                ])
+                client = BinanceRestClient(
+                    api_key="key", api_secret="secret", opener=opener, retry_delays=delays, read_retry_delays=delays,
+                    allow_non_idempotent_retries=True, logger=lambda line: None,
+                )
+                request = client.build_signed_request(
+                    method=method, path="/fapi/v1/order", params={}, timestamp_ms=timestamp,
+                )
+                with self.assertRaises(BinanceHttpError) as raised:
+                    client.send(request)
+                self.assertEqual(raised.exception.response_body, body.decode())
+                self.assertEqual(opener.call_count, attempts)
+
     def test_signed_query_uses_hmac_sha256_signature(self) -> None:
         from momentum_alpha.binance_client import sign_query
 

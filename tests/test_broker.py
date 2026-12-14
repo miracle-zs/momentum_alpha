@@ -11,6 +11,29 @@ if str(SRC) not in sys.path:
 
 
 class BrokerTests(unittest.TestCase):
+    def test_expired_stop_lookup_records_failure_and_leaves_existing_orders_alone(self) -> None:
+        from io import BytesIO
+        from urllib.error import HTTPError
+        from unittest.mock import Mock
+        from momentum_alpha.binance_client import BinanceRestClient
+        from momentum_alpha.broker import BinanceBroker
+
+        opener = Mock(side_effect=[
+            HTTPError("https://example.test", 400, "Bad Request", {}, BytesIO(b'{"code":-1021}'))
+            for _ in range(2)
+        ])
+        broker = BinanceBroker(client=BinanceRestClient(
+            api_key="key", api_secret="secret", opener=opener, sleep_fn=lambda seconds: None, logger=lambda line: None,
+        ))
+        responses = broker.replace_stop_orders(replacements=[("BTCUSDT", "0.010", "61000.0")])
+        self.assertEqual(responses, [])
+        self.assertEqual([call.args[0].method for call in opener.call_args_list], ["GET", "GET"])
+        failure, = broker.last_stop_replacement_failures
+        self.assertEqual(failure["symbol"], "BTCUSDT")
+        self.assertEqual(failure["status"], "STOP_REPLACEMENT_LOOKUP_FAILED")
+        self.assertIn("-1021", failure["message"])
+        self.assertNotIn("signature=", failure["message"])
+
     def test_replacement_stop_client_order_id_for_non_ascii_symbol_is_binance_safe(self) -> None:
         from datetime import datetime, timezone
 

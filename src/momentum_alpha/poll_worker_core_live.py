@@ -512,6 +512,14 @@ def run_once_live(
                     )
                     stop_replacement_failures = list(getattr(broker, "last_stop_replacement_failures", []) or [])
                 except Exception as exc:
+                    # A raised batch has no per-order result. Report it once and
+                    # continue to the exchange coverage check before any entry.
+                    stop_replacement_failures.extend(getattr(broker, "last_stop_replacement_failures", []))
+                    stop_replacement_failures.append({
+                        "status": "STOP_REPLACEMENT_BATCH_FAILED",
+                        "symbols": [symbol for symbol, _ in stop_replacements],
+                        "message": str(exc),
+                    })
                     if logger is not None:
                         emit_structured_log(
                             logger,

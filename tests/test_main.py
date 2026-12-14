@@ -5158,7 +5158,9 @@ class MainTests(unittest.TestCase):
         self.assertEqual(protection_events[0]["payload"]["symbols"], ["BTCUSDT"])
 
     def test_run_once_live_logs_stop_replacement_exceptions(self) -> None:
+        from momentum_alpha.audit import AuditRecorder
         from momentum_alpha.main import run_once_live
+        from momentum_alpha.runtime_store import fetch_recent_audit_events
 
         class FakeClient:
             def fetch_exchange_info(self):
@@ -5191,7 +5193,11 @@ class MainTests(unittest.TestCase):
                 return [{"symbol": "BTCUSDT", "positionAmt": "0.010", "entryPrice": "61100", "updateTime": 1700000000000}]
 
             def fetch_open_orders(self, *, symbol=None, timestamp_ms=None):
-                return [{"symbol": "BTCUSDT", "type": "STOP_MARKET", "stopPrice": "60900"}]
+                return [{
+                    "symbol": "BTCUSDT", "type": "STOP_MARKET", "stopPrice": "60900",
+                    "side": "SELL", "origQty": "0.010", "status": "NEW",
+                    "clientOrderId": "ma_240101120000_BTCUSDT_b01s",
+                }]
 
         class RaisingBroker:
             def submit_execution_plan(self, plan):
@@ -5202,18 +5208,28 @@ class MainTests(unittest.TestCase):
                 raise RuntimeError("boom")
 
         logs = []
-        run_once_live(
-            symbols=["BTCUSDT"],
-            now=datetime(2026, 4, 15, 2, 5, tzinfo=timezone.utc),
-            previous_leader_symbol="BTCUSDT",
-            client=FakeClient(),
-            broker=RaisingBroker(),
-            submit_orders=False,
-            restore_positions=True,
-            execute_stop_replacements=True,
-            logger=lambda message: logs.append(message),
-        )
+        with TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "runtime.db"
+            run_once_live(
+                symbols=["BTCUSDT"],
+                now=datetime(2026, 4, 15, 2, 5, tzinfo=timezone.utc),
+                previous_leader_symbol="BTCUSDT",
+                client=FakeClient(),
+                broker=RaisingBroker(),
+                submit_orders=False,
+                restore_positions=True,
+                execute_stop_replacements=True,
+                logger=logs.append,
+                audit_recorder=AuditRecorder(runtime_db_path=path, source="poll"),
+            )
+            events = {row["event_type"]: row["payload"] for row in fetch_recent_audit_events(path=path)}
         self.assertTrue(any("event=stop-replacement-failed" in message for message in logs))
+        self.assertEqual(events["tick_result"]["stop_protection_status"], "confirmed")
+        self.assertEqual(events["tick_result"]["stop_replacement_failure_count"], 1)
+        self.assertNotIn("broker_replace", events)
+        failure, = events["stop_replacement_failures"]["failures"]
+        self.assertEqual(failure["message"], "boom")
+        self.assertEqual(failure["symbols"], ["BTCUSDT"])
 
     def test_run_once_live_executes_hourly_stop_replacement_before_add_on_orders(self) -> None:
         from momentum_alpha.main import run_once_live
