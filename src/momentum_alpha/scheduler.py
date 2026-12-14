@@ -60,4 +60,6 @@ def run_loop(
 
         if stop_requested is not None and stop_requested():
             break
-        sleep_fn(1)
+        # Keep the shutdown check at least once per second while waiting.
+        # A full second at :59.xxx would carry that offset into the next tick.
+        sleep_fn(1 - now.microsecond / 1_000_000 if now.second == 59 else 1)
