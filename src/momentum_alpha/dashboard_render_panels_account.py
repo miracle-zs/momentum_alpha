@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from html import escape
 
@@ -166,6 +167,7 @@ def _build_live_core_lines_panel(
     *,
     account_range_key: str = "1D",
     live_context: tuple[dict[str, str], ...] = (),
+    known_chart_version: str | None = None,
 ) -> str:
     chart_specs = (
         ("Account Equity", "equity", "#4cc9f0", "", False),
@@ -197,6 +199,13 @@ def _build_live_core_lines_panel(
     )
     context_html = f"<div class='live-core-context'>{context_items}</div>" if context_items else ""
     data_json = json.dumps(core_live_points, ensure_ascii=False).replace("</", "<\\/")
+    chart_version = hashlib.sha256((active_range_key + data_json).encode()).hexdigest()
+    chart_data = ""
+    if chart_version != known_chart_version:
+        chart_data = (
+            f"<script id='core-live-lines-json' type='application/json' "
+            f"data-chart-version='{chart_version}'>{data_json}</script>"
+        )
     chart_cards = "".join(
         (
             f"<div class='chart-card live-core-line-card {card_class}'>"
@@ -227,6 +236,6 @@ def _build_live_core_lines_panel(
         "<div class='live-core-lines-grid'>"
         f"{chart_cards}"
         "</div>"
-        f"<script id='core-live-lines-json' type='application/json'>{data_json}</script>"
+        f"{chart_data}"
         "</section>"
     )

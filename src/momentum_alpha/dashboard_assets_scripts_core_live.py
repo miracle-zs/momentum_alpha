@@ -349,13 +349,15 @@ def render_dashboard_core_live_script() -> str:
       const currentJson = currentBand.querySelector('#core-live-lines-json');
       const nextJson = nextBand.querySelector('#core-live-lines-json');
       if (currentJson && nextJson) {
-        currentJson.textContent = nextJson.textContent || '[]';
+        currentJson.replaceWith(nextJson.cloneNode(true));
       }
       const currentContext = currentBand.querySelector('.live-core-context');
       const nextContext = nextBand.querySelector('.live-core-context');
       if (currentContext && nextContext) {
         currentContext.replaceWith(nextContext.cloneNode(true));
       }
+      // A matching timeline is omitted, but the live context above can change.
+      if (!nextJson && currentJson) return true;
       const nextActiveRange = nextBand.querySelector('[data-core-live-range].active')?.dataset.coreLiveRange || getSelectedAccountRange();
       setCoreLiveRangeControls(nextActiveRange);
       return updateCoreLiveChartsFromDocument(document);

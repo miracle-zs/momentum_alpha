@@ -272,6 +272,7 @@ def render_dashboard_body(
     review_view: str | None = None,
     account_range_key: str = "1D",
     trade_page: int | None = None,
+    known_chart_version: str | None = None,
 ) -> str:
     active_room = normalize_dashboard_room(active_room if active_room is not None else active_tab)
     review_view = normalize_review_view(review_view)
@@ -354,6 +355,7 @@ def render_dashboard_body(
             timeseries["core_live_timeline"],
             account_range_key=account_range_key,
             live_context=live_context,
+            known_chart_version=known_chart_version,
         )
         trade_fills = snapshot.get("recent_trade_fills") or []
         recent_broker_orders = snapshot.get("recent_broker_orders") or []

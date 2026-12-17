@@ -355,7 +355,7 @@ class DashboardTests(unittest.TestCase):
 
         html = render_dashboard_html(snapshot, account_range_key="1W")
         payload_match = re.search(
-            r"<script id='core-live-lines-json' type='application/json'>(.*?)</script>",
+            r"<script id='core-live-lines-json' type='application/json'[^>]*>(.*?)</script>",
             html,
             re.S,
         )
@@ -445,7 +445,7 @@ class DashboardTests(unittest.TestCase):
         html = render_dashboard_html(self._build_tabbed_snapshot(), use_external_assets=True)
 
         self.assertIn('href="assets/dashboard.css?v=2"', html)
-        self.assertIn('src="assets/dashboard.js?v=4"', html)
+        self.assertIn('src="assets/dashboard.js?v=5"', html)
         self.assertIn('src="assets/echarts-5.6.0.common.min.js"', html)
         self.assertNotIn("cdnjs.cloudflare.com", html)
         self.assertNotIn("<style>", html)

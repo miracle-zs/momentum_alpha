@@ -224,6 +224,60 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(loader.call_count, 1)
             self.assertEqual(render.call_count, 2)
 
+    def test_live_summary_omits_only_matching_chart_and_keeps_full_response_cached(self) -> None:
+        import json
+        import re
+        from unittest.mock import MagicMock
+        from momentum_alpha import dashboard_server
+
+        snapshot = {
+            "health": {"overall_status": "OK", "items": []},
+            "runtime": {"latest_signal_decision": {"symbol": "BTCUSDT"}},
+            "recent_account_snapshots": [{"timestamp": "2026-12-17T02:00:00+00:00", "equity": "100"}],
+        }
+        server = MagicMock()
+        with TemporaryDirectory() as tmpdir, patch.object(
+            dashboard_server, "load_dashboard_live_snapshot", return_value=snapshot
+        ) as loader:
+            path = Path(tmpdir) / "runtime.db"
+            dashboard_server.run_dashboard_server(
+                host="localhost", port=0, runtime_db_file=path, server_factory=server,
+            )
+            handler_class = server.call_args.args[1]
+            handler = handler_class.__new__(handler_class)
+            handler.send_response = MagicMock()
+            handler.send_header = MagicMock()
+            handler.end_headers = MagicMock()
+
+            def live_html(query: str) -> str:
+                handler.path = "/api/dashboard/summary?live=1&" + query
+                handler.wfile = BytesIO()
+                handler.do_GET()
+                return json.loads(handler.wfile.getvalue())["live_html"]
+
+            full = live_html("range=1D")
+            version = re.findall(r"data-chart-version='([0-9a-f]{64})'", full)[0]
+            query = f"range=1D&chart_version={version}"
+            reduced = live_html(query)
+            self.assertEqual(reduced, re.sub(r"<script id='core-live-lines-json'.*?</script>", "", full))
+            self.assertEqual(live_html("range=1D"), full)
+            self.assertEqual(live_html("range=1D&chart_version=stale"), full)
+            self.assertEqual(loader.call_count, 1)
+            self.assertIn("core-live-lines-json", live_html(f"range=1H&chart_version={version}"))
+
+            path.touch()
+            loader.return_value = dict(snapshot, runtime={"latest_signal_decision": {"symbol": "ETHUSDT"}})
+            updated = live_html(query)
+            self.assertIn("ETHUSDT", updated)
+            self.assertNotIn("core-live-lines-json", updated)
+            path.write_bytes(b"changed")
+            loader.return_value = dict(snapshot, recent_account_snapshots=[
+                {"timestamp": "2026-12-17T02:00:00+00:00", "equity": "101"},
+            ])
+            corrected = live_html(query)
+            self.assertIn("core-live-lines-json", corrected)
+            self.assertNotIn(version, corrected)
+
     def test_live_summary_api_uses_lightweight_snapshot_loader(self) -> None:
         from momentum_alpha import dashboard_server
 

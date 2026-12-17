@@ -305,6 +305,10 @@ def run_dashboard_server(
                     ),
                 )
             if parsed_url.path in {"/api/dashboard", "/api/dashboard/summary", "/api/dashboard/timeseries", "/api/dashboard/tables", "/api/dashboard/review"}:
+                known_chart_version = None
+                if live_requested and parsed_url.path == "/api/dashboard/summary":
+                    known_chart_version = query_params.get("chart_version", [None])[0]
+
                 def _build_api_body() -> bytes:
                     if parsed_url.path == "/api/dashboard/summary":
                         payload = build_dashboard_summary_payload(snapshot)
@@ -314,6 +318,7 @@ def run_dashboard_server(
                                 render_dashboard_body(
                                     snapshot,
                                     active_room="live",
+                                    known_chart_version=known_chart_version,
                                     account_range_key=account_range_key,
                                 )
                                 if isinstance(health.get("items"), list)
@@ -333,7 +338,7 @@ def run_dashboard_server(
                     return build_dashboard_response_json(payload).encode("utf-8")
 
                 raw_body, gzip_body = response_body_cache.get_or_build(
-                    key=(parsed_url.path, *cache_key),
+                    key=(parsed_url.path, *cache_key, known_chart_version),
                     snapshot=snapshot,
                     builder=_build_api_body,
                 )

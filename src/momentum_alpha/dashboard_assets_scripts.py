@@ -338,9 +338,11 @@ def render_dashboard_scripts() -> str:
       indicator.classList.toggle('is-manual', state !== 'error' && activeRoom === 'review');
       indicatorText.textContent = (state !== 'error' && activeRoom === 'review') ? 'Manual refresh' : label;
     }}
-    async function refreshLiveDashboard(range) {{
-      // live_html embeds the complete core chart timeline.
-      const response = await fetch(buildDashboardApiUrl('/api/dashboard/summary', range, true), {{ cache: 'no-store' }});
+    async function refreshLiveDashboard(range, force) {{
+      let url = buildDashboardApiUrl('/api/dashboard/summary', range, true);
+      const version = document.getElementById('core-live-lines-json')?.dataset.chartVersion;
+      if (!force && version) url += '&chart_version=' + encodeURIComponent(version);
+      const response = await fetch(url, {{ cache: 'no-store' }});
       if (!response.ok) throw new Error(`live dashboard refresh failed: ${{response.status}}`);
       const summary = await response.json();
       const nextDocument = new DOMParser().parseFromString(summary.live_html || '', 'text/html');
@@ -370,7 +372,7 @@ def render_dashboard_scripts() -> str:
       try {{
         if (refreshButton) refreshButton.classList.add('is-refreshing');
         if (activeRoom === 'live') {{
-          await refreshLiveDashboard(getSelectedAccountRange());
+          await refreshLiveDashboard(getSelectedAccountRange(), force);
           return;
         }}
         const currentUrl = `${{window.location.pathname}}${{window.location.search}}`;
