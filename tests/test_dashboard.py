@@ -445,7 +445,7 @@ class DashboardTests(unittest.TestCase):
         html = render_dashboard_html(self._build_tabbed_snapshot(), use_external_assets=True)
 
         self.assertIn('href="assets/dashboard.css?v=2"', html)
-        self.assertIn('src="assets/dashboard.js?v=5"', html)
+        self.assertIn('src="assets/dashboard.js?v=6"', html)
         self.assertIn('src="assets/echarts-5.6.0.common.min.js"', html)
         self.assertNotIn("cdnjs.cloudflare.com", html)
         self.assertNotIn("<style>", html)
@@ -3155,7 +3155,7 @@ console.log(JSON.stringify(cases));
         for index, html in enumerate(pages):
             self.assertIn("Closed Trades</div><div class='review-summary-ribbon-value'>101</div>", html)
             self.assertIn(f'aria-current="page">{index + 1}</span>', html)
-            self.assertNotIn("assets/echarts-", html)
+            self.assertIn('<template id="lazy-echarts">', html)
             self.assertEqual(html.count("class='round-trip-details'"), [50, 50, 1][index])
             self.assertEqual(html.count("class='round-trip-card'"), [50, 50, 1][index])
         self.assertIn("trade_page=2#trades", pages[0])
@@ -4062,7 +4062,7 @@ console.log(JSON.stringify(cases));
         self.assertIn("const ACCOUNT_METRIC_STORAGE_KEY = 'dashboard.account.metric';", html)
         self.assertIn("localStorage.getItem(ACCOUNT_METRIC_STORAGE_KEY)", html)
         self.assertIn("localStorage.getItem('dashboard.account.range')", html)
-        self.assertIn("window.location.search", html)
+        self.assertIn("window.location.href", html)
         self.assertIn("document.getElementById('manual-refresh-button')", html)
         self.assertIn("replaceSectionFromDocument", html)
         self.assertIn("getOpenLiveSupportKeys", html)

@@ -11,7 +11,7 @@ ECHARTS_CDNJS_INTEGRITY = "sha512-XSmbX3mhrD2ix5fXPTRQb2FwK22sRMVQTpBP2ac8hX7Dh/
 ECHARTS_JSDELIVR_URL = "https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js"
 DASHBOARD_CSS_ASSET_PATH = "assets/dashboard.css?v=2"
 DASHBOARD_CSS_ASSET_ROUTE = "/assets/dashboard.css"
-DASHBOARD_JS_ASSET_PATH = "assets/dashboard.js?v=5"
+DASHBOARD_JS_ASSET_PATH = "assets/dashboard.js?v=6"
 DASHBOARD_JS_ASSET_ROUTE = "/assets/dashboard.js"
 
 
@@ -21,11 +21,7 @@ def render_dashboard_head(*, external_stylesheet: bool = False, include_charts: 
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Momentum Alpha | 交易监控面板</title>
-"""
-    if include_charts:
-        source = ECHARTS_ASSET_ROUTE.lstrip("/") if external_stylesheet else ECHARTS_CDNJS_URL
-        integrity = ECHARTS_ASSET_INTEGRITY if external_stylesheet else ECHARTS_CDNJS_INTEGRITY
-        head += f"""  <script>
+  <script>
     window.__loadFallbackECharts = function () {{
       if (window.echarts) {{
         window.dispatchEvent(new Event('echarts-ready'));
@@ -45,8 +41,15 @@ def render_dashboard_head(*, external_stylesheet: bool = False, include_charts: 
       document.head.appendChild(fallback);
     }};
   </script>
-  <script src="{source}" integrity="{integrity}" crossorigin="anonymous" async onload="window.dispatchEvent(new Event('echarts-ready'))" onerror="window.__loadFallbackECharts()"></script>
 """
+    source = ECHARTS_ASSET_ROUTE.lstrip("/") if external_stylesheet else ECHARTS_CDNJS_URL
+    integrity = ECHARTS_ASSET_INTEGRITY if external_stylesheet else ECHARTS_CDNJS_INTEGRITY
+    chart_script = f"""  <script src="{source}" integrity="{integrity}" crossorigin="anonymous" async onload="window.dispatchEvent(new Event('echarts-ready'))" onerror="window.__loadFallbackECharts()"></script>
+"""
+    if include_charts:
+        head += chart_script
+    else:
+        head += f'<template id="lazy-echarts">{chart_script}</template>'
     head += f"""    <style>
     :root {{
       --bg-deep: #050507;

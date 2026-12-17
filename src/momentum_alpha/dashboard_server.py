@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
+from functools import partial
 import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -353,15 +354,16 @@ def run_dashboard_server(
                 if active_room == "review" and review_view == "overview":
                     page = query_params.get("trade_page", ["1"])[0]
                     trade_page = max(1, int(page)) if page.isdecimal() and len(page) <= 9 else 1
+                fragment = query_params.get("fragment", ["0"])[0] == "1"
+                render_page = render_dashboard_body if fragment else partial(render_dashboard_html, use_external_assets=True)
                 raw_body, gzip_body = response_body_cache.get_or_build(
-                    key=(parsed_url.path, *cache_key, trade_page),
+                    key=(parsed_url.path, *cache_key, trade_page, fragment),
                     snapshot=snapshot,
-                    builder=lambda: render_dashboard_html(
+                    builder=lambda: render_page(
                         snapshot,
                         active_room=active_room,
                         review_view=review_view,
                         account_range_key=account_range_key,
-                        use_external_assets=True,
                         trade_page=trade_page,
                     ).encode("utf-8"),
                 )

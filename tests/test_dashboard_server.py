@@ -198,6 +198,40 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(render_html.call_count, 1)
         self.assertTrue(render_html.call_args.kwargs["use_external_assets"])
 
+    def test_navigation_reuses_snapshot_but_keeps_full_document_separate(self) -> None:
+        from unittest.mock import MagicMock
+        from momentum_alpha import dashboard_server
+
+        factory = MagicMock()
+        with (
+            TemporaryDirectory() as tmpdir,
+            patch.object(dashboard_server, "load_dashboard_snapshot", return_value={
+                "runtime": {}, "health": {"overall_status": "OK", "items": []},
+            }) as loader,
+        ):
+            dashboard_server.run_dashboard_server(
+                host="localhost", port=0, runtime_db_file=Path(tmpdir) / "runtime.db", server_factory=factory,
+            )
+            cls = factory.call_args.args[1]
+            handler = cls.__new__(cls)
+            handler.send_response = MagicMock()
+            handler.send_header = MagicMock()
+            handler.end_headers = MagicMock()
+            for room in ("system", "review", "live"):
+                for fragment in (True, False, True):
+                    handler.path = f"/?room={room}" + ("&fragment=1" if fragment else "")
+                    handler.wfile = BytesIO()
+                    handler.do_GET()
+                    html = handler.wfile.getvalue().decode()
+                    self.assertIn(f"data-dashboard-active-room='{room}'", html)
+                    self.assertEqual("<head>" in html, not fragment)
+                    self.assertEqual("assets/dashboard.js" in html, not fragment)
+                    if fragment:
+                        body = html
+                    else:
+                        self.assertIn(body, html)
+            self.assertEqual(loader.call_count, 3)
+
     def test_review_page_cache_separates_html_and_reuses_full_snapshot(self) -> None:
         from unittest.mock import MagicMock
         from momentum_alpha import dashboard_server

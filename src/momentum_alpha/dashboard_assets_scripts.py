@@ -338,11 +338,11 @@ def render_dashboard_scripts() -> str:
       indicator.classList.toggle('is-manual', state !== 'error' && activeRoom === 'review');
       indicatorText.textContent = (state !== 'error' && activeRoom === 'review') ? 'Manual refresh' : label;
     }}
-    async function refreshLiveDashboard(range, force) {{
+    async function refreshLiveDashboard(range, force, signal) {{
       let url = buildDashboardApiUrl('/api/dashboard/summary', range, true);
       const version = document.getElementById('core-live-lines-json')?.dataset.chartVersion;
       if (!force && version) url += '&chart_version=' + encodeURIComponent(version);
-      const response = await fetch(url, {{ cache: 'no-store' }});
+      const response = await fetch(url, {{ cache: 'no-store', signal }});
       if (!response.ok) throw new Error(`live dashboard refresh failed: ${{response.status}}`);
       const summary = await response.json();
       const nextDocument = new DOMParser().parseFromString(summary.live_html || '', 'text/html');
@@ -361,45 +361,74 @@ def render_dashboard_scripts() -> str:
       bindDashboardControls();
       setRefreshIndicatorState('ok', 'Auto refresh 5s');
     }}
-    let dashboardRefreshInFlight = false;
-    async function refreshDashboard(force = false) {{
+    let dashboardRefreshInFlight = null;
+    async function refreshDashboard(force = false, destination = null, push = false) {{
       const refreshButton = document.getElementById('manual-refresh-button');
       const activeRoom = document.querySelector('[data-dashboard-active-room]')?.dataset.dashboardActiveRoom;
       if (!force && activeRoom === 'review') return;
       if (!force && document.hidden) return;
-      if (dashboardRefreshInFlight) return;
-      dashboardRefreshInFlight = true;
+      if (dashboardRefreshInFlight && !force) return;
+      dashboardRefreshInFlight?.abort();
+      const request = new AbortController();
+      dashboardRefreshInFlight = request;
       try {{
         if (refreshButton) refreshButton.classList.add('is-refreshing');
-        if (activeRoom === 'live') {{
-          await refreshLiveDashboard(getSelectedAccountRange(), force);
+        if (!destination && activeRoom === 'live') {{
+          await refreshLiveDashboard(getSelectedAccountRange(), force, request.signal);
           return;
         }}
-        const currentUrl = `${{window.location.pathname}}${{window.location.search}}`;
-        const res = await fetch(new URL(currentUrl, window.location.origin), {{ cache: 'no-store' }});
-        if (!res.ok) {{
-          setRefreshIndicatorState('error', 'Unable to refresh');
-          return;
-        }}
+        const url = new URL(destination || window.location.href);
+        url.searchParams.set('fragment', '1');
+        const res = await fetch(url, {{ cache: 'no-store', signal: request.signal }});
+        if (!res.ok) throw new Error(`Dashboard request failed: ${{res.status}}`);
         const html = await res.text();
         const nextDocument = new DOMParser().parseFromString(html, 'text/html');
+        const nextRoom = nextDocument.querySelector('[data-dashboard-active-room]');
+        if (!nextRoom) throw new Error('Missing dashboard content');
+        if (activeRoom === 'live') disposeCoreLiveCharts();
+        if (push) window.history.pushState({{}}, '', destination);
         replaceSectionFromDocument(nextDocument, '[data-dashboard-section="status"]');
         replaceSectionFromDocument(nextDocument, '[data-dashboard-section="room-nav"]');
-        replaceSectionFromDocument(nextDocument, '[data-dashboard-active-room]');
-        const nextTitle = nextDocument.querySelector('title');
-        if (nextTitle) document.title = nextTitle.textContent || document.title;
+        document.querySelector('[data-dashboard-active-room]').replaceWith(nextRoom);
         initializeAccountMetrics();
         bindDashboardControls();
-        setRefreshIndicatorState('ok', 'Auto refresh 5s');
+        if (nextRoom.dataset.dashboardActiveRoom === 'live') {{
+          const template = document.getElementById('lazy-echarts');
+          if (template) template.replaceWith(template.content.cloneNode(true));
+          initializeCoreLiveCharts();
+        }}
+        if (destination) {{
+          const anchor = document.getElementById(window.location.hash.slice(1));
+          if (anchor) anchor.scrollIntoView();
+          else window.scrollTo(0, 0);
+          nextRoom.tabIndex = -1;
+          nextRoom.focus({{ preventScroll: true }});
+        }}
       }} catch (e) {{
+        if (request.signal.aborted) return;
+        if (destination) {{
+          if (push) window.location.assign(destination);
+          else window.location.replace(destination);
+          return;
+        }}
         console.error(e);
         setRefreshIndicatorState('error', 'Unable to refresh');
-      }}
-      finally {{
-        dashboardRefreshInFlight = false;
-        if (refreshButton) refreshButton.classList.remove('is-refreshing');
+      }} finally {{
+        if (dashboardRefreshInFlight === request) {{
+          dashboardRefreshInFlight = null;
+          if (refreshButton) refreshButton.classList.remove('is-refreshing');
+        }}
       }}
     }}
+    document.addEventListener('click', (event) => {{
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const link = event.target.closest('a.dashboard-tab[href]');
+      if (!link || link.target || link.hasAttribute('download')) return;
+      if (link.origin !== location.origin || link.pathname !== location.pathname || location.protocol === 'file:') return;
+      event.preventDefault();
+      refreshDashboard(true, link.href, link.href !== location.href);
+    }});
+    window.addEventListener('popstate', () => refreshDashboard(true, location.href));
     document.addEventListener('keydown', (event) => {{
       if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
       const target = event.target;
