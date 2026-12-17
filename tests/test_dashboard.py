@@ -52,6 +52,37 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(callable(dashboard.render_dashboard_html))
         self.assertTrue(callable(dashboard.run_dashboard_server))
 
+    def test_long_live_ranges_use_historical_buckets_and_only_external_metric_flows(self) -> None:
+        from momentum_alpha import dashboard
+        from momentum_alpha.runtime_store import insert_account_flow, insert_account_snapshot
+
+        now = datetime(2026, 4, 17, 12, tzinfo=timezone.utc)
+        with TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "runtime.db"
+            for days in (400, 40, 10, 0):
+                insert_account_snapshot(
+                    path=path, timestamp=now - timedelta(days=days), source="poll",
+                    position_count=0, open_order_count=0, equity=str(1000 - days),
+                )
+            for reason, change in (("deposit", "5"), ("ORDER", "80"), ("TRANSFER", "3"), (None, "2")):
+                insert_account_flow(
+                    path=path, timestamp=now - timedelta(hours=1), source="test",
+                    reason=reason, balance_change=change,
+                )
+            for key, expected in (("1D", 1), ("1M", 2), ("1Y", 3), ("ALL", 4)):
+                with self.subTest(key=key):
+                    params = dict(now=now, runtime_db_file=path, account_range_key=key)
+                    full = dashboard.load_dashboard_snapshot(**params)
+                    live = dashboard.load_dashboard_live_snapshot(**params)
+                    self.assertEqual(len(full["account_metric_flows"]), 4)
+                    self.assertEqual([row["reason"] for row in live["account_metric_flows"]], ["TRANSFER", "deposit"])
+                    self.assertEqual(len(live["recent_account_flows"]), 4)
+                    self.assertEqual(live["runtime"]["latest_account_snapshot"]["equity"], "1000")
+                    points = dashboard.build_dashboard_timeseries_payload(live)["account"]
+                    self.assertEqual(len(points), expected)
+                    self.assertEqual(points[-1]["adjusted_equity"], 992)
+                    self.assertEqual(points, dashboard.build_dashboard_timeseries_payload(full)["account"])
+
     def test_live_dashboard_snapshot_reads_write_maintained_projection(self) -> None:
         from momentum_alpha import dashboard
         from momentum_alpha.runtime_store import insert_account_snapshot, insert_position_snapshot

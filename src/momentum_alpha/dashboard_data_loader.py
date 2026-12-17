@@ -9,6 +9,7 @@ import sqlite3
 from momentum_alpha.dashboard_common import build_strategy_config, normalize_account_range
 from momentum_alpha.health import build_runtime_health_report
 from momentum_alpha.runtime_live_state import (
+    LIVE_SERIES_WINDOWS,
     read_dashboard_live_series,
     read_dashboard_live_state,
 )
@@ -36,6 +37,7 @@ from momentum_alpha.runtime_store import (
 )
 
 from .dashboard_data_common import (
+    _EXTERNAL_ACCOUNT_FLOW_REASONS,
     _account_flow_since,
     _build_leader_history,
     _build_pulse_points,
@@ -209,6 +211,7 @@ def load_dashboard_snapshot(
         account_metric_flows = fetch_account_flows_since(
             path=runtime_db_file,
             since=_account_flow_since(now=now, range_key=account_range_key),
+            reasons=_EXTERNAL_ACCOUNT_FLOW_REASONS if room == "live" else None,
         )
         recent_position_snapshots = fetch_recent_position_snapshots(path=runtime_db_file, limit=8)
         recent_position_risk_snapshots = fetch_position_snapshots_for_range(
@@ -221,7 +224,7 @@ def load_dashboard_snapshot(
     if database_readable and load_trades:
         round_trips_range = "ALL"
         if room == "live":
-            round_trips_range = account_range_key if account_range_key in {"1H", "1D", "1W"} else "1D"
+            round_trips_range = account_range_key if account_range_key in LIVE_SERIES_WINDOWS else "1D"
         recent_trade_round_trips = fetch_trade_round_trips_for_range(
             path=runtime_db_file, now=now, range_key=round_trips_range,
         )
@@ -331,6 +334,15 @@ def load_dashboard_live_snapshot(
     write-maintained projection and bounded recent queries instead.
     """
     account_range_key = normalize_account_range(account_range_key)
+    if account_range_key not in LIVE_SERIES_WINDOWS:
+        # The minute projection expires after eight days. Use the same history
+        # buckets as the initial page when refreshing a longer range.
+        return load_dashboard_snapshot(
+            now=now, runtime_db_file=runtime_db_file, recent_limit=recent_limit,
+            stop_budget_usdt=stop_budget_usdt, entry_start_hour_utc=entry_start_hour_utc,
+            entry_end_hour_utc=entry_end_hour_utc, testnet=testnet, submit_orders=submit_orders,
+            account_range_key=account_range_key, report_date=report_date, room="live",
+        )
     health_report = build_runtime_health_report(
         now=now,
         runtime_db_file=runtime_db_file,
@@ -389,12 +401,12 @@ def load_dashboard_live_snapshot(
         account_metric_flows = fetch_account_flows_since(
             path=runtime_db_file,
             since=_account_flow_since(now=now, range_key=account_range_key),
+            reasons=_EXTERNAL_ACCOUNT_FLOW_REASONS,
         )
-        live_range_key = account_range_key if account_range_key in {"1H", "1D", "1W"} else "1D"
         recent_trade_round_trips = fetch_trade_round_trips_for_range(
             path=runtime_db_file,
             now=now,
-            range_key=live_range_key,
+            range_key=account_range_key,
         )
         recent_stop_exit_summaries = fetch_recent_stop_exit_summaries(path=runtime_db_file, limit=20)
         recent_position_snapshots = fetch_recent_position_snapshots(path=runtime_db_file, limit=8)

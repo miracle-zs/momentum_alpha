@@ -44,12 +44,21 @@ def fetch_recent_account_flows(*, path: Path, limit: int = 20) -> list[dict]:
     ]
 
 
-def fetch_account_flows_since(*, path: Path, since: datetime) -> list[dict]:
+def fetch_account_flows_since(
+    *, path: Path, since: datetime, reasons: set[str] | None = None,
+) -> list[dict]:
+    """Filter reasons case-insensitively while retaining timestamp and id ordering."""
     if not path.exists():
         return []
-    with _connect(path) as connection:
+    selected = tuple(reason.upper() for reason in reasons) if reasons is not None else ()
+    reason_filter = ""
+    if reasons is not None:
+        if not selected:
+            return []
+        reason_filter = "AND upper(reason) IN (" + ",".join("?" for _ in selected) + ")"
+    with _connect(path, readonly=True) as connection:
         rows = connection.execute(
-            """
+            f"""
             SELECT
                 timestamp,
                 source,
@@ -60,10 +69,10 @@ def fetch_account_flows_since(*, path: Path, since: datetime) -> list[dict]:
                 balance_change,
                 payload_json
             FROM account_flows
-            WHERE timestamp >= ?
+            WHERE timestamp >= ? {reason_filter}
             ORDER BY timestamp DESC, id DESC
             """,
-            (since.astimezone(timezone.utc).isoformat(),),
+            (since.astimezone(timezone.utc).isoformat(), *selected),
         ).fetchall()
     return [
         {

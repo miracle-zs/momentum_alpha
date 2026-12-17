@@ -33,6 +33,7 @@ from momentum_alpha.dashboard import (
 )
 from momentum_alpha.dashboard_data_loader import load_dashboard_review_report
 from momentum_alpha.operational_read_model import OperationalReadModel
+from momentum_alpha.runtime_live_state import LIVE_SERIES_WINDOWS
 from momentum_alpha.runtime_schema import ensure_dashboard_live_schema
 
 
@@ -251,8 +252,11 @@ def run_dashboard_server(
                 and parsed_url.path in {"/api/dashboard/summary", "/api/dashboard/timeseries"}
             )
             requested_room = active_room if parsed_url.path == "/" else None
+            snapshot_room = requested_room
+            if live_requested:
+                snapshot_room = "live-api" if account_range_key in LIVE_SERIES_WINDOWS else "live"
             cache_key = (
-                "live-api" if live_requested else requested_room,
+                snapshot_room,
                 review_view if requested_room == "review" else None,
                 account_range_key,
                 report_date,

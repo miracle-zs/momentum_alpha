@@ -7,7 +7,7 @@ from typing import Any
 
 
 LIVE_SERIES_RETENTION = timedelta(days=8)
-_LIVE_SERIES_WINDOWS = {
+LIVE_SERIES_WINDOWS = {
     "1H": timedelta(hours=1),
     "1D": timedelta(days=1),
     "1W": timedelta(days=7),
@@ -135,7 +135,7 @@ def read_dashboard_live_series(
     range_key: str,
 ) -> dict[str, list[dict]]:
     utc_now = now.astimezone(timezone.utc)
-    window = _LIVE_SERIES_WINDOWS.get(range_key, LIVE_SERIES_RETENTION)
+    window = LIVE_SERIES_WINDOWS[range_key]
     cutoff = (utc_now - window).isoformat()
     try:
         rows = connection.execute(

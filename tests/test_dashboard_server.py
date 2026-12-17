@@ -232,6 +232,39 @@ class DashboardServerTests(unittest.TestCase):
                         self.assertIn(body, html)
             self.assertEqual(loader.call_count, 3)
 
+    def test_long_range_page_and_refresh_share_history_until_database_changes(self) -> None:
+        from unittest.mock import MagicMock
+        from momentum_alpha import dashboard_server
+
+        factory = MagicMock()
+        snapshot = {"runtime": {}, "health": {"overall_status": "OK", "items": []}}
+        with (
+            TemporaryDirectory() as tmpdir,
+            patch.object(dashboard_server, "load_dashboard_snapshot", return_value=snapshot) as page,
+            patch.object(dashboard_server, "load_dashboard_live_snapshot", return_value=snapshot) as live,
+        ):
+            path = Path(tmpdir) / "runtime.db"
+            dashboard_server.run_dashboard_server(
+                host="localhost", port=0, runtime_db_file=path, server_factory=factory,
+            )
+            cls = factory.call_args.args[1]
+            handler = cls.__new__(cls)
+            handler.send_response = MagicMock()
+            handler.send_header = MagicMock()
+            handler.end_headers = MagicMock()
+            for key in ("1M", "1Y", "ALL", "1D"):
+                for route in ("/?range=", "/api/dashboard/summary?live=1&range="):
+                    handler.path = route + key
+                    handler.wfile = BytesIO()
+                    handler.do_GET()
+            self.assertEqual(page.call_count, 4)
+            self.assertEqual([call.kwargs["account_range_key"] for call in live.call_args_list], ["1D"])
+            path.touch()
+            handler.path = "/api/dashboard/summary?live=1&range=ALL"
+            handler.wfile = BytesIO()
+            handler.do_GET()
+            self.assertEqual(live.call_count, 2)
+
     def test_review_page_cache_separates_html_and_reuses_full_snapshot(self) -> None:
         from unittest.mock import MagicMock
         from momentum_alpha import dashboard_server
