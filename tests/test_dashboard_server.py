@@ -102,7 +102,7 @@ class DashboardServerTests(unittest.TestCase):
         import base64
         import gzip
         import hashlib
-        from momentum_alpha.dashboard_assets_head import ECHARTS_ASSET_ROUTE, ECHARTS_CDNJS_INTEGRITY
+        from momentum_alpha.dashboard_assets_head import ECHARTS_ASSET_ROUTE, ECHARTS_ASSET_INTEGRITY
 
         handler.path = ECHARTS_ASSET_ROUTE
         handler.headers = {"Accept-Encoding": "gzip"}
@@ -111,8 +111,9 @@ class DashboardServerTests(unittest.TestCase):
         handler.do_GET()
         self.assertIn(("Content-Encoding", "gzip"), headers)
         self.assertIn(("Cache-Control", "public, max-age=31536000, immutable"), headers)
+        self.assertLess(len(handler.wfile.getvalue()), 230_000)
         digest = hashlib.sha512(gzip.decompress(handler.wfile.getvalue())).digest()
-        self.assertEqual("sha512-" + base64.b64encode(digest).decode(), ECHARTS_CDNJS_INTEGRITY)
+        self.assertEqual("sha512-" + base64.b64encode(digest).decode(), ECHARTS_ASSET_INTEGRITY)
         load_snapshot.assert_not_called()
 
     def test_dashboard_snapshot_cache_reuses_and_invalidates_entries(self) -> None:

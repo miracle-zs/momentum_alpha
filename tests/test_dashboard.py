@@ -446,7 +446,7 @@ class DashboardTests(unittest.TestCase):
 
         self.assertIn('href="assets/dashboard.css?v=2"', html)
         self.assertIn('src="assets/dashboard.js?v=4"', html)
-        self.assertIn('src="assets/echarts-5.6.0.min.js"', html)
+        self.assertIn('src="assets/echarts-5.6.0.common.min.js"', html)
         self.assertNotIn("cdnjs.cloudflare.com", html)
         self.assertNotIn("<style>", html)
         self.assertNotIn("const ACCOUNT_METRIC_STORAGE_KEY", html)
@@ -3155,7 +3155,7 @@ console.log(JSON.stringify(cases));
         for index, html in enumerate(pages):
             self.assertIn("Closed Trades</div><div class='review-summary-ribbon-value'>101</div>", html)
             self.assertIn(f'aria-current="page">{index + 1}</span>', html)
-            self.assertNotIn("echarts.min.js", html)
+            self.assertNotIn("assets/echarts-", html)
             self.assertEqual(html.count("class='round-trip-details'"), [50, 50, 1][index])
             self.assertEqual(html.count("class='round-trip-card'"), [50, 50, 1][index])
         self.assertIn("trade_page=2#trades", pages[0])

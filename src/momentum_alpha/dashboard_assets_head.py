@@ -4,7 +4,8 @@ from functools import lru_cache
 
 from .dashboard_assets_styles import render_dashboard_styles
 
-ECHARTS_ASSET_ROUTE = "/assets/echarts-5.6.0.min.js"
+ECHARTS_ASSET_ROUTE = "/assets/echarts-5.6.0.common.min.js"
+ECHARTS_ASSET_INTEGRITY = "sha512-DbOJsAYIGV1TSmQg63nW1NpabtPVNfU9q2Pe4EPB2pyhzbyLwRSAso+r8p4NlOnmNw7fCjr0RUe5KHwKaWMhyA=="
 ECHARTS_CDNJS_URL = "https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"
 ECHARTS_CDNJS_INTEGRITY = "sha512-XSmbX3mhrD2ix5fXPTRQb2FwK22sRMVQTpBP2ac8hX7Dh/605hA2QDegVWiAvZPiXIxOV0CbkmUjGionDpbCmw=="
 ECHARTS_JSDELIVR_URL = "https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js"
@@ -23,6 +24,7 @@ def render_dashboard_head(*, external_stylesheet: bool = False, include_charts: 
 """
     if include_charts:
         source = ECHARTS_ASSET_ROUTE.lstrip("/") if external_stylesheet else ECHARTS_CDNJS_URL
+        integrity = ECHARTS_ASSET_INTEGRITY if external_stylesheet else ECHARTS_CDNJS_INTEGRITY
         head += f"""  <script>
     window.__loadFallbackECharts = function () {{
       if (window.echarts) {{
@@ -43,7 +45,7 @@ def render_dashboard_head(*, external_stylesheet: bool = False, include_charts: 
       document.head.appendChild(fallback);
     }};
   </script>
-  <script src="{source}" integrity="{ECHARTS_CDNJS_INTEGRITY}" crossorigin="anonymous" async onload="window.dispatchEvent(new Event('echarts-ready'))" onerror="window.__loadFallbackECharts()"></script>
+  <script src="{source}" integrity="{integrity}" crossorigin="anonymous" async onload="window.dispatchEvent(new Event('echarts-ready'))" onerror="window.__loadFallbackECharts()"></script>
 """
     head += f"""    <style>
     :root {{

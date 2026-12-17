@@ -139,21 +139,22 @@ def run_dashboard_server(
     server_factory = server_factory or _DashboardHTTPServer
     css_bytes = render_dashboard_stylesheet().encode("utf-8")
     js_bytes = render_dashboard_script_asset().encode("utf-8")
-    echarts = (Path(__file__).parent / "vendor" / "echarts-5.6.0" / "echarts.min.js").read_bytes()
+    echarts = (Path(__file__).parent / "vendor" / "echarts-5.6.0" / "echarts.common.min.js").read_bytes()
+    # Static assets are compressed once at startup, outside the request path.
     static_assets = {
         ECHARTS_ASSET_ROUTE: (
             echarts,
-            _compress_if_beneficial(echarts),
+            gzip.compress(echarts, compresslevel=9),
             "application/javascript; charset=utf-8",
         ),
         DASHBOARD_CSS_ASSET_ROUTE: (
             css_bytes,
-            _compress_if_beneficial(css_bytes),
+            gzip.compress(css_bytes, compresslevel=9),
             "text/css; charset=utf-8",
         ),
         DASHBOARD_JS_ASSET_ROUTE: (
             js_bytes,
-            _compress_if_beneficial(js_bytes),
+            gzip.compress(js_bytes, compresslevel=9),
             "application/javascript; charset=utf-8",
         ),
     }
